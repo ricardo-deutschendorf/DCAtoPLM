@@ -6,297 +6,494 @@
 #   3. garante uma copia local do PDF e valida o caminho.
 # A pesquisa pelo Vault tem prioridade; o disco e a alternativa.
 # ============================================================
+function Get-DcaExcludedFolderNames {
+  $raw = [string]$env:DCA_EXCLUDED_FOLDERS
+  if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "AEL" }
+
+  return @(
+    $raw -split '[|;,]' |
+      ForEach-Object { ([string]$_).Trim() } |
+      Where-Object { $_ }
+  )
+}
+
+function Test-DcaExcludedFolderPath {
+  # Verdadeiro quando alguma pasta do caminho tem exatamente um dos nomes excluidos.
+  param([string]$Path)
+
+  $segments = @(([string]$Path) -split '[\\/]' | ForEach-Object { $_.Trim() })
+
+  foreach ($name in Get-DcaExcludedFolderNames) {
+    if (@($segments | Where-Object { $_ -ieq $name }).Count -gt 0) { return $true }
+  }
+  return $false
+}
 
 function Search-DcaVaultPdfEntries {
-    # Com StartFolderPath, a pesquisa comeca nessa pasta (a EdmLib pode incluir subpastas).
-    param(
-        [Parameter(Mandatory)][ValidateNotNull()]$Vault,
-        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SearchText,
-        [string]$StartFolderPath
+  # Com StartFolderPath, a pesquisa comeca nessa pasta (a EdmLib pode incluir subpastas).
+  param(
+    [Parameter(Mandatory)][ValidateNotNull()]$Vault,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SearchText,
+    [string]$StartFolderPath
+  )
+
+  $text = $SearchText.Trim()
+  if (-not $text) { throw "O texto da pesquisa no Vault ficou vazio." }
+
+  # O PDM usa curingas SQL (% e _); o DCAtoPLM usa * e ?.
+  # Sem curinga, faz pesquisa parcial pelo texto.
+  $likePattern = $text.Replace("*", "%").Replace("?", "_")
+  if ($likePattern -notmatch "[%_]") { $likePattern = "%$likePattern%" }
+
+  $search = $Vault.CreateSearch()
+  if ($null -eq $search) { throw "A API do PDM nao retornou um objeto de pesquisa." }
+
+  $search.FileName = $likePattern
+  $search.FindHistoricStates = $false # sem versoes historicas
+
+  $startPath = ([string]$StartFolderPath).Trim()
+  if ($startPath) {
+    $startFolder = $Vault.GetFolderFromPath($startPath)
+    if ($null -eq $startFolder) { throw "A pasta nao foi encontrada pela API do PDM: '$startPath'." }
+    $search.StartFolderID = [int]$startFolder.ID
+  }
+
+  $entries = [System.Collections.Generic.List[object]]::new()
+  $result = $search.GetFirstResult()
+
+  while ($null -ne $result) {
+    $name = ([string]$result.Name).Trim()
+    $fullName = ([string]$result.Path).Trim()
+
+    # Ignora pastas configuradas, por exemplo AEL.
+    if (Test-DcaExcludedFolderPath -Path $fullName) {
+      $result = $search.GetNextResult()
+      continue
+    }
+
+        $extension = [System.IO.Path]::GetExtension($name)
+    $isPdf = $extension -ieq ".pdf"
+    $isDrawing = $extension -ieq ".slddrw"
+    $isWord = $extension -ieq ".doc" -or $extension -ieq ".docx"
+
+    # SLDDRW so vale dentro de uma pasta chamada Folhas NDT.
+    $inNdtFolder = [bool]$fullName -and (
+      @(
+        $fullName -split '[\\/]' |
+          Where-Object {
+            ([string]$_).Trim() -ieq "Folhas NDT"
+          }
+      ).Count -gt 0
     )
 
-    $text = $SearchText.Trim()
-    if (-not $text) { throw "O texto da pesquisa no Vault ficou vazio." }
-
-    # O PDM usa curingas SQL (% e _); o DCAtoPLM usa * e ?.
-    # Sem curinga, faz pesquisa parcial pelo texto.
-    $likePattern = $text.Replace("*", "%").Replace("?", "_")
-    if ($likePattern -notmatch "[%_]") { $likePattern = "%$likePattern%" }
-
-    $search = $Vault.CreateSearch()
-    if ($null -eq $search) { throw "A API do PDM nao retornou um objeto de pesquisa." }
-
-    $search.FileName = $likePattern
-    $search.FindHistoricStates = $false   # sem versoes historicas
-
-    $startPath = ([string]$StartFolderPath).Trim()
-    if ($startPath) {
-        $startFolder = $Vault.GetFolderFromPath($startPath)
-        if ($null -eq $startFolder) { throw "A pasta nao foi encontrada pela API do PDM: '$startPath'." }
-        $search.StartFolderID = [int]$startFolder.ID
+    # Word so vale dentro das pastas exatas XXDA ou XXRE.
+    $wordCategory = if ($isWord) {
+      Get-DcaWordCategoryFromPath -Path $fullName
+    }
+    else {
+      $null
     }
 
-    $entries = [System.Collections.Generic.List[object]]::new()
-    $result = $search.GetFirstResult()
+    $isAllowedWord = (
+      $isWord -and
+      -not [string]::IsNullOrWhiteSpace($wordCategory)
+    )
 
-    while ($null -ne $result) {
-        $name      = ([string]$result.Name).Trim()
-        $fullName  = ([string]$result.Path).Trim()
-        $extension = [System.IO.Path]::GetExtension($name)
-        $isDrawing = $extension -ieq ".slddrw"
+    $allowed = (
+      $isPdf -or
+      ($isDrawing -and $inNdtFolder) -or
+      $isAllowedWord
+    )
 
-        # SLDDRW so vale dentro de uma pasta chamada "Folhas NDT".
-        $inNdtFolder = [bool]$fullName -and (
-            @($fullName -split '[\\/]' | Where-Object { ([string]$_).Trim() -ieq "Folhas NDT" }).Count -gt 0
-        )
-        $allowed = ($extension -ieq ".pdf") -or ($isDrawing -and $inNdtFolder)
-
-        if ($allowed -and $fullName) {
-            $entries.Add([PSCustomObject]@{
-                Name            = $name
-                BaseName        = ([string][System.IO.Path]::GetFileNameWithoutExtension($name)).Trim()
-                FullName        = $fullName
-                Extension       = $extension
-                DocumentType    = if ($isDrawing) { "NDT" } else { $null }
-                TypeDisplayName = if ($isDrawing) { "GD5_DCA_NDT" } else { $null }
-                IsNdt           = [bool]$isDrawing
-                FromVault       = $true
-            })
-        }
-        elseif ($allowed -and $Details) {
-            Write-Host "  Resultado do Vault ignorado por nao possuir caminho: '$name'." -ForegroundColor DarkGray
-        }
-
-        $result = $search.GetNextResult()
+    if ($Details -and $isWord) {
+      Write-Host "  Word localizado pelo Vault:" -ForegroundColor Cyan
+      Write-Host "    Nome:      '$name'" -ForegroundColor DarkGray
+      Write-Host "    Extensao:  '$extension'" -ForegroundColor DarkGray
+      Write-Host "    Caminho:   '$fullName'" -ForegroundColor DarkGray
+      Write-Host "    Categoria: '$wordCategory'" -ForegroundColor DarkGray
+      Write-Host "    Permitido: '$isAllowedWord'" -ForegroundColor DarkGray
     }
 
-    return $entries.ToArray()
+    $allowed = (
+      $isPdf -or
+      ($isDrawing -and $inNdtFolder) -or
+      $isAllowedWord
+    )
+
+    if ($allowed -and $fullName) {
+      $documentType = $null
+      $typeDisplayName = $null
+
+      if ($isDrawing) {
+        $documentType = "NDT"
+        $typeDisplayName = "GD5_DCA_NDT"
+      }
+      elseif ($isWord -and $wordCategory -ieq "XXDA") {
+        $documentType = "XXDA"
+        $typeDisplayName = "XXDA"
+      }
+      elseif ($isWord -and $wordCategory -ieq "XXRE") {
+        $documentType = "XXRE"
+        $typeDisplayName = "XXRE"
+      }
+
+      $entries.Add([PSCustomObject]@{
+          Name = $name
+          BaseName = ([string][System.IO.Path]::GetFileNameWithoutExtension($name)).Trim()
+          FullName = $fullName
+          Extension = $extension
+          DocumentType = $documentType
+          TypeDisplayName = $typeDisplayName
+          IsNdt = [bool]$isDrawing
+          IsWord = [bool]$isWord
+          FromVault = $true
+        })
+    }
+    elseif ($allowed -and $Details) {
+      Write-Host (
+        "  Resultado do Vault ignorado por nao possuir caminho: '$name'."
+      ) -ForegroundColor DarkGray
+    }
+
+    $result = $search.GetNextResult()
+  }
+
+  return $entries.ToArray()
 }
 
 function Get-DcaDiskPdfEntries {
-    # Pesquisa recursiva de PDFs no disco (API do PDM indisponivel ou modo local).
-    param([Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FolderPath)
+  # Pesquisa recursiva de PDFs e de arquivos Word autorizados.
+  #
+  # PDF:
+  #   aceito nas categorias DCA atuais.
+  #
+  # DOC/DOCX:
+  #   aceito somente em XXDA e XXRE Dimensional.
+  param(
+    [Parameter(Mandatory)]
+    [ValidateNotNullOrEmpty()]
+    [string]$FolderPath
+  )
 
-    $folder = $FolderPath.Trim()
-    if (-not $folder) { throw "O caminho da pesquisa local ficou vazio." }
-    if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
-        throw "A pasta de pesquisa local nao foi encontrada: '$folder'."
+  $folder = $FolderPath.Trim()
+
+  if (-not $folder) {
+    throw "O caminho da pesquisa local ficou vazio."
+  }
+
+  if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
+    throw "A pasta de pesquisa local nao foi encontrada: '$folder'."
+  }
+
+  $entries = foreach (
+    $file in Get-ChildItem `
+      -LiteralPath $folder `
+      -File `
+      -Recurse `
+      -Force `
+      -ErrorAction SilentlyContinue |
+      Sort-Object FullName
+  ) {
+    $fullName = ([string]$file.FullName).Trim()
+
+    if (-not $fullName) {
+      continue
     }
 
-    # Recursiva porque a pesquisa geral por codigo tambem usa esta funcao.
-    $entries = foreach (
-        $pdf in Get-ChildItem -LiteralPath $folder -Filter "*.pdf" -File -Recurse -Force `
-            -ErrorAction SilentlyContinue | Sort-Object FullName
-    ) {
-        $fullName = ([string]$pdf.FullName).Trim()
-        if (-not $fullName) { continue }
-
-        # Mesma estrutura dos resultados da API.
-        [PSCustomObject]@{
-            Name      = [string]$pdf.Name
-            BaseName  = ([string][System.IO.Path]::GetFileNameWithoutExtension($pdf.Name)).Trim()
-            FullName  = $fullName
-            FromVault = $false
-        }
+    if (Test-DcaExcludedFolderPath -Path $fullName) {
+      continue
     }
 
-    return @($entries)
+    $extension = ([string]$file.Extension).Trim()
+    $isPdf = $extension -ieq ".pdf"
+    $isWord = $extension -ieq ".doc" -or $extension -ieq ".docx"
+
+    $wordCategory = if ($isWord) {
+      [string](Get-DcaWordCategoryFromPath -Path $fullName)
+    }
+    else {
+      $null
+    }
+
+    $isAllowedWord = (
+      $isWord -and
+      -not [string]::IsNullOrWhiteSpace($wordCategory)
+    )
+
+    if (-not $isPdf -and -not $isAllowedWord) {
+      continue
+    }
+
+    $typeDisplayName = $null
+
+    if ($isWord -and $wordCategory -ieq "XXDA") {
+      $typeDisplayName = "XXDA - somente Dataset"
+    }
+    elseif ($isWord -and $wordCategory -ieq "XXRE") {
+      $typeDisplayName = "XXRE Dimensional - somente Dataset"
+    }
+
+    [PSCustomObject]@{
+      Name            = [string]$file.Name
+      BaseName        = ([string][System.IO.Path]::GetFileNameWithoutExtension($file.Name)).Trim()
+      FullName        = $fullName
+      Extension       = $extension
+      DocumentType    = if ($isWord) { "DatasetOnly" } else { $null }
+      TypeDisplayName = $typeDisplayName
+      IsNdt           = $false
+      IsWord          = [bool]$isWord
+      FromVault       = $false
+    }
+  }
+
+  return @($entries)
 }
 
 function Confirm-DcaLocalPdf {
-    # Garante o PDF localmente: se ja existe no disco/cache, retorna o caminho;
-    # se veio do Vault e nao esta local, solicita uma copia ao PDM.
-    param([Parameter(Mandatory)][ValidateNotNull()]$Entry)
+  # Garante o PDF localmente: se ja existe no disco/cache, retorna o caminho;
+  # se veio do Vault e nao esta local, solicita uma copia ao PDM.
+  param([Parameter(Mandatory)][ValidateNotNull()]$Entry)
 
-    # --- 1. Validar a entrada ---
-    $entryPath = ([string]$Entry.FullName).Trim()
-    if (-not $entryPath) { throw "A entrada do PDF nao possui um caminho completo." }
-    if ([System.IO.Path]::GetExtension($entryPath) -ine ".pdf") {
-        throw "O arquivo informado nao possui extensao PDF: '$entryPath'."
+  # --- 1. Validar a entrada ---
+  $entryPath = ([string]$Entry.FullName).Trim()
+  if (-not $entryPath) { throw "A entrada do PDF nao possui um caminho completo." }
+  $allowedExtensions = @(".pdf", ".doc", ".docx")
+  $entryExtension = [System.IO.Path]::GetExtension($entryPath)
+
+  if ($entryExtension -notin $allowedExtensions) {
+    throw (
+      "O arquivo informado nao possui uma extensao permitida. " +
+      "Permitidas: PDF, DOC e DOCX. Arquivo: '$entryPath'."
+    )
+  }
+
+  $isWordEntry = $entryExtension -ieq ".doc" -or $entryExtension -ieq ".docx"
+
+  if ($isWordEntry) {
+    $inXxdaFolder = Test-DcaPathSegment `
+      -Path $entryPath `
+      -Segment "XXDA"
+
+    $inXxreFolder = Test-DcaPathSegment `
+      -Path $entryPath `
+      -Segment "XXRE Dimensional"
+
+    if (-not $inXxdaFolder -and -not $inXxreFolder) {
+      throw (
+        "Arquivo Word encontrado fora das categorias permitidas. " +
+        "Somente XXDA e XXRE aceitam DOC ou DOCX: '$entryPath'."
+      )
+    }
+  }
+
+  # --- 2. Arquivo ja disponivel ---
+  if (Test-Path -LiteralPath $entryPath -PathType Leaf) {
+    $localFile = Get-Item -LiteralPath $entryPath -ErrorAction Stop
+    if ($localFile.Length -le 0) { throw "O PDF encontrado no disco esta vazio: '$entryPath'." }
+    return $localFile.FullName
+  }
+
+  # --- 3. So o Vault pode fornecer o arquivo ---
+  $vault = $script:DcaVault
+  $entryFromVault = $Entry.PSObject.Properties["FromVault"] -and [bool]$Entry.FromVault
+  if (-not $entryFromVault -or $null -eq $vault) { throw "PDF nao encontrado no disco: '$entryPath'." }
+
+  # --- 4. Localizar o arquivo no Vault ---
+  Write-Info "Baixando o documento do vault..."
+
+  [object]$parentFolder = $null
+  $pdmFile = $vault.GetFileFromPath($entryPath, [ref]$parentFolder)
+  if ($null -eq $pdmFile) { throw "Nao foi possivel obter o arquivo no vault: '$entryPath'." }
+  if ($null -eq $parentFolder) { throw "Nao foi possivel obter a pasta do arquivo no vault: '$entryPath'." }
+
+  $folderId = [int]$parentFolder.ID
+  $fileVersion = 0
+
+  if ($Details) {
+    @(
+      "  Preparando download pelo PDM:"
+      "    Arquivo:     '$entryPath'"
+      "    Pasta ID:    '$folderId'"
+      "    Versao:      '$fileVersion'"
+      "    Tipo arquivo: $($pdmFile.GetType().FullName)"
+      "    Tipo pasta:   $($parentFolder.GetType().FullName)"
+    ) | ForEach-Object { Write-Host $_ -ForegroundColor DarkGray }
+  }
+
+  # --- 5. Solicitar a copia local (GetFileCopy da IEdmFile5, por reflexao) ---
+  # O namespace do interop varia entre instalacoes; a interface e procurada pelo nome.
+  # Nao usa CreateWrapperOfType: IEdmFile5 e interface COM, nao coclass.
+  $typedPdmFile = $null
+  try {
+    $edmFile5Type = [System.AppDomain]::CurrentDomain.GetAssemblies() |
+      ForEach-Object { try { $_.GetTypes() } catch { @() } } |
+      Where-Object { $_.IsInterface -and $_.Name -eq "IEdmFile5" } |
+      Select-Object -First 1
+
+    # Biblioteca ainda nao carregada: tenta o caminho configurado no .env.
+    if (
+      $null -eq $edmFile5Type -and $env:DCA_PDM_LIB -and
+      (Test-Path -LiteralPath $env:DCA_PDM_LIB -PathType Leaf)
+    ) {
+      $interop = [System.Reflection.Assembly]::LoadFrom($env:DCA_PDM_LIB)
+      if ($null -ne $interop) {
+        $edmFile5Type = $interop.GetTypes() |
+          Where-Object { $_.IsInterface -and $_.Name -eq "IEdmFile5" } |
+          Select-Object -First 1
+      }
     }
 
-    # --- 2. Arquivo ja disponivel ---
-    if (Test-Path -LiteralPath $entryPath -PathType Leaf) {
-        $localFile = Get-Item -LiteralPath $entryPath -ErrorAction Stop
-        if ($localFile.Length -le 0) { throw "O PDF encontrado no disco esta vazio: '$entryPath'." }
-        return $localFile.FullName
+    if ($null -eq $edmFile5Type) {
+      $loadedNames = @(
+        [System.AppDomain]::CurrentDomain.GetAssemblies() |
+          ForEach-Object { $_.GetName().Name } | Sort-Object -Unique
+      )
+      throw (
+        "A interface IEdmFile5 nao foi encontrada nas bibliotecas carregadas. " +
+        "DCA_PDM_LIB: '$([string]$env:DCA_PDM_LIB)'. " +
+        "Assemblies carregados: $($loadedNames -join ', ')"
+      )
     }
-
-    # --- 3. So o Vault pode fornecer o arquivo ---
-    $vault = $script:DcaVault
-    $entryFromVault = $Entry.PSObject.Properties["FromVault"] -and [bool]$Entry.FromVault
-    if (-not $entryFromVault -or $null -eq $vault) { throw "PDF nao encontrado no disco: '$entryPath'." }
-
-    # --- 4. Localizar o arquivo no Vault ---
-    Write-Info "Baixando o PDF do vault..."
-
-    [object]$parentFolder = $null
-    $pdmFile = $vault.GetFileFromPath($entryPath, [ref]$parentFolder)
-    if ($null -eq $pdmFile)      { throw "Nao foi possivel obter o arquivo no vault: '$entryPath'." }
-    if ($null -eq $parentFolder) { throw "Nao foi possivel obter a pasta do arquivo no vault: '$entryPath'." }
-
-    $folderId = [int]$parentFolder.ID
-    $fileVersion = 0
 
     if ($Details) {
-        @(
-            "  Preparando download pelo PDM:"
-            "    Arquivo:     '$entryPath'"
-            "    Pasta ID:    '$folderId'"
-            "    Versao:      '$fileVersion'"
-            "    Tipo arquivo: $($pdmFile.GetType().FullName)"
-            "    Tipo pasta:   $($parentFolder.GetType().FullName)"
-        ) | ForEach-Object { Write-Host $_ -ForegroundColor DarkGray }
+      Write-Host "  Interface IEdmFile5 localizada:" -ForegroundColor Cyan
+      Write-Host "    Nome completo: $($edmFile5Type.FullName)" -ForegroundColor DarkGray
+      Write-Host "    Assembly:      $($edmFile5Type.Assembly.GetName().Name)" -ForegroundColor DarkGray
     }
 
-    # --- 5. Solicitar a copia local (GetFileCopy da IEdmFile5, por reflexao) ---
-    # O namespace do interop varia entre instalacoes; a interface e procurada pelo nome.
-    # Nao usa CreateWrapperOfType: IEdmFile5 e interface COM, nao coclass.
-    $typedPdmFile = $null
+    $getFileCopy = $edmFile5Type.GetMethods() |
+      Where-Object { $_.Name -eq "GetFileCopy" -and $_.GetParameters().Count -eq 5 } |
+      Select-Object -First 1
+    if ($null -eq $getFileCopy) {
+      throw "O metodo GetFileCopy com 5 parametros nao foi encontrado em '$($edmFile5Type.FullName)'."
+    }
+
+    if ($Details) {
+      Write-Host "  Assinatura de GetFileCopy:" -ForegroundColor Cyan
+      $parameters = $getFileCopy.GetParameters()
+      for ($i = 0; $i -lt $parameters.Count; $i++) {
+        Write-Host ("    [{0}] {1} {2} | ByRef: {3}" -f
+          $i, $parameters[$i].ParameterType.FullName, $parameters[$i].Name, $parameters[$i].ParameterType.IsByRef
+        ) -ForegroundColor DarkGray
+      }
+    }
+
+    # Posicoes 1 (versao) e 2 (pasta) sao atualizadas pelo Invoke quando ByRef.
+    $arguments = [object[]]@([int]0, [int]0, [int]$folderId, [int]0, [string]"")
+
+    $unknownPointer = [System.IntPtr]::Zero
     try {
-        $edmFile5Type = [System.AppDomain]::CurrentDomain.GetAssemblies() |
-            ForEach-Object { try { $_.GetTypes() } catch { @() } } |
-            Where-Object { $_.IsInterface -and $_.Name -eq "IEdmFile5" } |
-            Select-Object -First 1
+      # Referencia tipada como IEdmFile5 a partir do objeto COM do Vault.
+      $unknownPointer = [System.Runtime.InteropServices.Marshal]::GetIUnknownForObject($pdmFile)
+      if ($unknownPointer -eq [System.IntPtr]::Zero) {
+        throw "GetIUnknownForObject retornou um ponteiro vazio para '$entryPath'."
+      }
 
-        # Biblioteca ainda nao carregada: tenta o caminho configurado no .env.
-        if (
-            $null -eq $edmFile5Type -and $env:DCA_PDM_LIB -and
-            (Test-Path -LiteralPath $env:DCA_PDM_LIB -PathType Leaf)
-        ) {
-            $interop = [System.Reflection.Assembly]::LoadFrom($env:DCA_PDM_LIB)
-            if ($null -ne $interop) {
-                $edmFile5Type = $interop.GetTypes() |
-                    Where-Object { $_.IsInterface -and $_.Name -eq "IEdmFile5" } |
-                    Select-Object -First 1
-            }
-        }
+      $typedPdmFile = [System.Runtime.InteropServices.Marshal]::GetTypedObjectForIUnknown($unknownPointer, $edmFile5Type)
+      if ($null -eq $typedPdmFile) {
+        throw "GetTypedObjectForIUnknown nao retornou uma referencia IEdmFile5 para '$entryPath'."
+      }
 
-        if ($null -eq $edmFile5Type) {
-            $loadedNames = @(
-                [System.AppDomain]::CurrentDomain.GetAssemblies() |
-                    ForEach-Object { $_.GetName().Name } | Sort-Object -Unique
-            )
-            throw (
-                "A interface IEdmFile5 nao foi encontrada nas bibliotecas carregadas. " +
-                "DCA_PDM_LIB: '$([string]$env:DCA_PDM_LIB)'. " +
-                "Assemblies carregados: $($loadedNames -join ', ')"
-            )
-        }
-
-        if ($Details) {
-            Write-Host "  Interface IEdmFile5 localizada:" -ForegroundColor Cyan
-            Write-Host "    Nome completo: $($edmFile5Type.FullName)" -ForegroundColor DarkGray
-            Write-Host "    Assembly:      $($edmFile5Type.Assembly.GetName().Name)" -ForegroundColor DarkGray
-        }
-
-        $getFileCopy = $edmFile5Type.GetMethods() |
-            Where-Object { $_.Name -eq "GetFileCopy" -and $_.GetParameters().Count -eq 5 } |
-            Select-Object -First 1
-        if ($null -eq $getFileCopy) {
-            throw "O metodo GetFileCopy com 5 parametros nao foi encontrado em '$($edmFile5Type.FullName)'."
-        }
-
-        if ($Details) {
-            Write-Host "  Assinatura de GetFileCopy:" -ForegroundColor Cyan
-            $parameters = $getFileCopy.GetParameters()
-            for ($i = 0; $i -lt $parameters.Count; $i++) {
-                Write-Host ("    [{0}] {1} {2} | ByRef: {3}" -f
-                    $i, $parameters[$i].ParameterType.FullName, $parameters[$i].Name, $parameters[$i].ParameterType.IsByRef
-                ) -ForegroundColor DarkGray
-            }
-        }
-
-        # Posicoes 1 (versao) e 2 (pasta) sao atualizadas pelo Invoke quando ByRef.
-        $arguments = [object[]]@([int]0, [int]0, [int]$folderId, [int]0, [string]"")
-
-        $unknownPointer = [System.IntPtr]::Zero
-        try {
-            # Referencia tipada como IEdmFile5 a partir do objeto COM do Vault.
-            $unknownPointer = [System.Runtime.InteropServices.Marshal]::GetIUnknownForObject($pdmFile)
-            if ($unknownPointer -eq [System.IntPtr]::Zero) {
-                throw "GetIUnknownForObject retornou um ponteiro vazio para '$entryPath'."
-            }
-
-            $typedPdmFile = [System.Runtime.InteropServices.Marshal]::GetTypedObjectForIUnknown($unknownPointer, $edmFile5Type)
-            if ($null -eq $typedPdmFile) {
-                throw "GetTypedObjectForIUnknown nao retornou uma referencia IEdmFile5 para '$entryPath'."
-            }
-
-            if ($Details) {
-                Write-Host "  Referencia COM tipada criada:" -ForegroundColor Cyan
-                Write-Host "    Interface: '$($edmFile5Type.FullName)'" -ForegroundColor DarkGray
-                Write-Host "    Tipo RCW:  '$($typedPdmFile.GetType().FullName)'" -ForegroundColor DarkGray
-            }
-
-            $null = $getFileCopy.Invoke($typedPdmFile, $arguments)
-        }
-        finally {
-            # Libera so a referencia adicional; $pdmFile ainda e usado no fluxo.
-            if ($unknownPointer -ne [System.IntPtr]::Zero) {
-                $null = [System.Runtime.InteropServices.Marshal]::Release($unknownPointer)
-            }
-        }
-
-        $fileVersion = $arguments[1]
-        $folderId    = $arguments[2]
-
-        if ($Details) {
-            Write-Host "  Solicitacao de copia enviada ao PDM." -ForegroundColor Green
-            Write-Host "    Versao retornada: '$fileVersion'" -ForegroundColor DarkGray
-            Write-Host "    Pasta retornada:  '$folderId'" -ForegroundColor DarkGray
-        }
-    }
-    catch {
-        throw (
-            "Nao foi possivel disponibilizar o PDF no cache local. Arquivo: '$entryPath'. " +
-            "FileVersion: '$fileVersion'. FolderID: '$folderId'. " +
-            "Detalhe: $($_.Exception.GetBaseException().Message)"
-        )
-    }
-
-    # --- 6. Obter e validar o caminho local (GetLocalPath tambem e da IEdmFile5) ---
-    $getLocalPath = $edmFile5Type.GetMethods() |
-        Where-Object { $_.Name -eq "GetLocalPath" -and $_.GetParameters().Count -eq 1 } |
-        Select-Object -First 1
-    if ($null -eq $getLocalPath) {
-        throw "O metodo GetLocalPath com 1 parametro nao foi encontrado em '$($edmFile5Type.FullName)'."
-    }
-    if ($null -eq $typedPdmFile) { throw "A referencia COM tipada ficou NULL antes de GetLocalPath." }
-
-    if ($Details) {
-        Write-Host "  Executando GetLocalPath por reflexao:" -ForegroundColor Cyan
+      if ($Details) {
+        Write-Host "  Referencia COM tipada criada:" -ForegroundColor Cyan
         Write-Host "    Interface: '$($edmFile5Type.FullName)'" -ForegroundColor DarkGray
-        Write-Host "    Pasta ID:  '$($parentFolder.ID)'" -ForegroundColor DarkGray
+        Write-Host "    Tipo RCW:  '$($typedPdmFile.GetType().FullName)'" -ForegroundColor DarkGray
+      }
+
+      $null = $getFileCopy.Invoke($typedPdmFile, $arguments)
+    }
+    finally {
+      # Libera so a referencia adicional; $pdmFile ainda e usado no fluxo.
+      if ($unknownPointer -ne [System.IntPtr]::Zero) {
+        $null = [System.Runtime.InteropServices.Marshal]::Release($unknownPointer)
+      }
     }
 
-    try {
-        $localCachePath = [string]$getLocalPath.Invoke($typedPdmFile, [object[]]@([int]$parentFolder.ID))
-    }
-    catch {
-        throw (
-            "Nao foi possivel obter o caminho local do PDF. Arquivo: '$entryPath'. " +
-            "FolderID: '$($parentFolder.ID)'. Detalhe: $($_.Exception.GetBaseException().Message)"
-        )
-    }
+    $fileVersion = $arguments[1]
+    $folderId = $arguments[2]
 
     if ($Details) {
-        Write-Host "  Caminho retornado por GetLocalPath:" -ForegroundColor Green
-        Write-Host "    '$localCachePath'" -ForegroundColor DarkGray
+      Write-Host "  Solicitacao de copia enviada ao PDM." -ForegroundColor Green
+      Write-Host "    Versao retornada: '$fileVersion'" -ForegroundColor DarkGray
+      Write-Host "    Pasta retornada:  '$folderId'" -ForegroundColor DarkGray
     }
+  }
+  catch {
+    throw (
+      "Nao foi possivel disponibilizar o PDF no cache local. Arquivo: '$entryPath'. " +
+      "FileVersion: '$fileVersion'. FolderID: '$folderId'. " +
+      "Detalhe: $($_.Exception.GetBaseException().Message)"
+    )
+  }
 
-    $localCachePath = $localCachePath.Trim()
-    if (-not $localCachePath) { throw "O Vault nao retornou o caminho do cache local para '$entryPath'." }
-    if (-not (Test-Path -LiteralPath $localCachePath -PathType Leaf)) {
-        throw "O arquivo nao foi encontrado no cache local do PDM: '$localCachePath'."
+  # --- 6. Obter e validar o caminho local (GetLocalPath tambem e da IEdmFile5) ---
+  $getLocalPath = $edmFile5Type.GetMethods() |
+    Where-Object { $_.Name -eq "GetLocalPath" -and $_.GetParameters().Count -eq 1 } |
+    Select-Object -First 1
+  if ($null -eq $getLocalPath) {
+    throw "O metodo GetLocalPath com 1 parametro nao foi encontrado em '$($edmFile5Type.FullName)'."
+  }
+  if ($null -eq $typedPdmFile) { throw "A referencia COM tipada ficou NULL antes de GetLocalPath." }
+
+  if ($Details) {
+    Write-Host "  Executando GetLocalPath por reflexao:" -ForegroundColor Cyan
+    Write-Host "    Interface: '$($edmFile5Type.FullName)'" -ForegroundColor DarkGray
+    Write-Host "    Pasta ID:  '$($parentFolder.ID)'" -ForegroundColor DarkGray
+  }
+
+  try {
+    $localCachePath = [string]$getLocalPath.Invoke($typedPdmFile, [object[]]@([int]$parentFolder.ID))
+  }
+  catch {
+    throw (
+      "Nao foi possivel obter o caminho local do PDF. Arquivo: '$entryPath'. " +
+      "FolderID: '$($parentFolder.ID)'. Detalhe: $($_.Exception.GetBaseException().Message)"
+    )
+  }
+
+  if ($Details) {
+    Write-Host "  Caminho retornado por GetLocalPath:" -ForegroundColor Green
+    Write-Host "    '$localCachePath'" -ForegroundColor DarkGray
+  }
+
+  $localCachePath = $localCachePath.Trim()
+  if (-not $localCachePath) { throw "O Vault nao retornou o caminho do cache local para '$entryPath'." }
+  if (-not (Test-Path -LiteralPath $localCachePath -PathType Leaf)) {
+    throw "O arquivo nao foi encontrado no cache local do PDM: '$localCachePath'."
+  }
+  $localCacheExtension = [System.IO.Path]::GetExtension($localCachePath)
+
+  if ($localCacheExtension -notin @(".pdf", ".doc", ".docx")) {
+    throw (
+      "O arquivo retornado pelo cache do PDM possui uma extensao nao permitida: " +
+      "'$localCachePath'."
+    )
+  }
+
+  if (
+    $localCacheExtension -ieq ".doc" -or
+    $localCacheExtension -ieq ".docx"
+  ) {
+    $localInXxda = Test-DcaPathSegment `
+      -Path $localCachePath `
+      -Segment "XXDA"
+
+    $localInXxre = Test-DcaPathSegment `
+      -Path $localCachePath `
+      -Segment "FP - XXRE Dimensional"
+
+    # O caminho do cache normalmente preserva a estrutura do Vault.
+    if (-not $localInXxda -and -not $localInXxre) {
+      throw (
+        "O arquivo Word retornado pelo cache nao pertence a XXDA ou XXRE: " +
+        "'$localCachePath'."
+      )
     }
-    if ([System.IO.Path]::GetExtension($localCachePath) -ine ".pdf") {
-        throw "O arquivo retornado pelo cache do PDM nao e um PDF: '$localCachePath'."
-    }
+  }
 
-    $localCacheFile = Get-Item -LiteralPath $localCachePath -ErrorAction Stop
-    if ($localCacheFile.Length -le 0) { throw "O PDF disponibilizado no cache do PDM esta vazio: '$localCachePath'." }
+  $localCacheFile = Get-Item -LiteralPath $localCachePath -ErrorAction Stop
+  if ($localCacheFile.Length -le 0) { throw "O PDF disponibilizado no cache do PDM esta vazio: '$localCachePath'." }
 
-    # --- 7. Caminho local validado ---
-    return $localCacheFile.FullName
+  # --- 7. Caminho local validado ---
+  return $localCacheFile.FullName
 }

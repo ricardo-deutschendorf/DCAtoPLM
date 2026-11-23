@@ -677,6 +677,15 @@ function Add-DcaNdtDrawingToProcessFolder {
 function Find-DcaProcessRevisionByCode {
     param([Parameter(Mandatory)][string]$ItemCode)
 
+    $codeClean = $ItemCode.Trim().ToUpperInvariant()
+
+    # 0. Processo criado nesta execucao.
+    if ($null -ne $script:DcaCreatedProcessRevisions -and
+        $script:DcaCreatedProcessRevisions.ContainsKey($codeClean)) {
+        if ($Details) { Write-Host "  Processo '$codeClean' reaproveitado da criacao desta execucao." -ForegroundColor DarkGray }
+        return $script:DcaCreatedProcessRevisions[$codeClean]
+    }
+
     $envPrefix = if ($script:TeamcenterEnvironment -eq "Processo") { "DCA_TC_PROCESS_PROCESS" } else { "DCA_TC_TEST_PROCESS" }
 
     $configuredType = ([string][System.Environment]::GetEnvironmentVariable("${envPrefix}_ITEM_TYPE")).Trim()
@@ -687,24 +696,53 @@ function Find-DcaProcessRevisionByCode {
     $normalizeType = { param($TypeText) ([string]$TypeText).Trim().ToUpperInvariant() -replace '^GD5_', '' -replace '_', ' ' }
     $expectedType = & $normalizeType $configuredType
 
-    $candidates = @(Find-DcaTeamcenterItemBySavedQuery -ItemCode $ItemCode.Trim().ToUpperInvariant())
+    # Valida o tipo do Item e recupera a revisao; devolve $null quando nao e Processo.
+    $tryItem = {
+        param($CandidateItem)
 
-    foreach ($candidate in $candidates) {
-        $candidateItem = $candidate.Item
-        if ($null -eq $candidateItem) { continue }
+        if ($null -eq $CandidateItem) { return $null }
+        if ($null -ne $CandidateItem.PSObject.BaseObject) { $CandidateItem = $CandidateItem.PSObject.BaseObject }
 
-        $null = @(Update-DcaModelObjectProperties -ModelObject $candidateItem -PropertyNames @("object_type"))
+        $null = @(Update-DcaModelObjectProperties -ModelObject $CandidateItem -PropertyNames @("object_type"))
+        $candidateType = & $normalizeType (Get-TeamcenterModelPropertyText -ModelObject $CandidateItem -PropertyName "object_type")
 
-        $candidateType = & $normalizeType (Get-TeamcenterModelPropertyText -ModelObject $candidateItem -PropertyName "object_type")
+        if ($Details) { Write-Host "  Candidato a Processo: tipo '$candidateType' (esperado '$expectedType')." -ForegroundColor DarkGray }
+        if ($candidateType -ne $expectedType) { return $null }
 
-        if ($Details) { Write-Host "  Candidato '$($candidate.ObjectUid)': tipo '$candidateType' (esperado '$expectedType')." -ForegroundColor DarkGray }
+        $candidateRevision = Get-TeamcenterRevision -Item $CandidateItem
+        if ($null -eq $candidateRevision) { return $null }
 
-        if ($candidateType -ne $expectedType) { continue }
+        return [PSCustomObject]@{ Item = $CandidateItem; Revision = $candidateRevision; ItemType = $candidateType }
+    }
 
-        $candidateRevision = Get-TeamcenterRevision -Item $candidateItem
-        if ($null -eq $candidateRevision) { continue }
+    # 1. Saved query (pode devolver Items de outro tipo com o mesmo codigo).
+    try {
+        foreach ($candidate in @(Find-DcaTeamcenterItemBySavedQuery -ItemCode $codeClean)) {
+            $found = & $tryItem $candidate.Item
+            if ($null -ne $found) { return $found }
+        }
+    }
+    catch {
+        if ($Details) { Write-Warn "A saved query falhou para '$codeClean': $($_.Exception.Message)" }
+    }
 
-        return [PSCustomObject]@{ Item = $candidateItem; Revision = $candidateRevision; ItemType = $candidateType }
+    # 2. getItem(codigo, empresa): a empresa (gd5client) separa o Processo de um
+    #    Design com o mesmo codigo.
+    $getItem = Get-TeamcenterMethod -MethodName "getItem" -ParameterCount 2
+
+    $companies = @(
+        ([string][System.Environment]::GetEnvironmentVariable("${envPrefix}_CLIENT_VALUE")).Trim()
+        ([string]$env:DCA_TC_DATASET_COMPANY).Trim()
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+
+    foreach ($company in $companies) {
+        if ($Details) { Write-Host "  Tentando getItem para '$codeClean', empresa '$company'..." -ForegroundColor DarkGray }
+
+        try { $companyItem = $getItem.Invoke($null, @([string]$codeClean, [string]$company)) }
+        catch { continue }
+
+        $found = & $tryItem $companyItem
+        if ($null -ne $found) { return $found }
     }
 
     return $null

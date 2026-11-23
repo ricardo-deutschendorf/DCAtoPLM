@@ -16,6 +16,39 @@ function Test-DcaPathSegment {
   if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
   return @($Path -split '[\\/]' | Where-Object { $_.Trim() -ieq $Segment }).Count -gt 0
 }
+# Retorna XXDA ou XXRE quando o caminho estiver dentro de uma dessas
+# duas pastas. FP - XXRE Dimensional nao e classificado por esta funcao.
+function Get-DcaWordCategoryFromPath {
+  param([string]$Path)
+
+  if ([string]::IsNullOrWhiteSpace($Path)) {
+    return $null
+  }
+
+  $segments = @(
+    $Path -split '[\\/]' |
+      ForEach-Object { ([string]$_).Trim() } |
+      Where-Object { $_ }
+  )
+
+  if (@($segments | Where-Object { $_ -ieq "XXDA" }).Count -gt 0) {
+    return "XXDA"
+  }
+
+  if (@($segments | Where-Object { $_ -ieq "XXRE" }).Count -gt 0) {
+    return "XXRE"
+  }
+
+  return $null
+}
+
+function Test-DcaWordPathAllowed {
+  param([string]$Path)
+
+  return -not [string]::IsNullOrWhiteSpace(
+    [string](Get-DcaWordCategoryFromPath -Path $Path)
+  )
+}
 
 # Converte a selecao digitada (1,3-5 | T | T-2,5) em numeros ordenados.
 # Retorna $null (apos avisar) quando a selecao e invalida.
@@ -103,12 +136,45 @@ function Select-DcaPdfByCode {
 
   # --- 3. Categorias permitidas ---
   $categoryDefinitions = @(
-    @{ FolderName = "Desenhos Originais";            DocumentType = "Original";     DisplayName = "DCA Desenho Original" }
-    @{ FolderName = "FP - Ficha de Processo (PDF)";  DocumentType = "Processo";     DisplayName = "DCA Processo" }
-    @{ FolderName = "FP - Ficha de Processo";        DocumentType = "NDT";          DisplayName = "GD5_DCA_NDT"
-       RequiredPathSegment = "Folhas NDT"; AllowedExtension = ".slddrw" }
-    @{ FolderName = "Normas Externas";               DocumentType = "NormaExterna"; DisplayName = "DCA Norma Externa" }
-    @{ FolderName = "FP - XXRE Dimensional";         DocumentType = "DatasetOnly";  DisplayName = "XXRE Dimensional - somente Dataset" }
+    @{
+      FolderName = "Desenhos Originais"
+      DocumentType = "Original"
+      DisplayName = "DCA Desenho Original"
+    }
+    @{
+      FolderName = "FP - Ficha de Processo (PDF)"
+      DocumentType = "Processo"
+      DisplayName = "DCA Processo"
+    }
+    @{
+      FolderName = "FP - Ficha de Processo"
+      DocumentType = "NDT"
+      DisplayName = "GD5_DCA_NDT"
+      RequiredPathSegment = "Folhas NDT"
+      AllowedExtension = ".slddrw"
+    }
+    @{
+      FolderName = "Normas Externas"
+      DocumentType = "NormaExterna"
+      DisplayName = "DCA Norma Externa"
+    }
+    @{
+      FolderName = "FP - XXRE Dimensional"
+      DocumentType = "DatasetOnly"
+      DisplayName = "XXRE Dimensional - somente Dataset"
+    }
+    @{
+      FolderName = "XXDA"
+      DocumentType = "XXDA"
+      DisplayName = "XXDA"
+      AllowedExtensions = @(".doc", ".docx")
+    }
+    @{
+      FolderName = "XXRE"
+      DocumentType = "XXRE"
+      DisplayName = "XXRE"
+      AllowedExtensions = @(".doc", ".docx")
+    }
   )
 
   $documentationSubfolders = @(Get-ChildItem -LiteralPath $documentationFolder.FullName -Directory -Force -ErrorAction Stop)
@@ -124,11 +190,12 @@ function Select-DcaPdfByCode {
     }
 
     [PSCustomObject]@{
-      DirectoryPath       = $categoryFolder.FullName
-      DocumentType        = $category.DocumentType
-      DisplayName         = $category.DisplayName
+      DirectoryPath = $categoryFolder.FullName
+      DocumentType = $category.DocumentType
+      DisplayName = $category.DisplayName
       RequiredPathSegment = ([string]$category.RequiredPathSegment).Trim()
-      AllowedExtension    = ([string]$category.AllowedExtension).Trim()
+      AllowedExtension = ([string]$category.AllowedExtension).Trim()
+      WordOnly = [bool]$category.WordOnly
     }
   }
   $searchFolders = @($searchFolders)
@@ -177,12 +244,31 @@ function Select-DcaPdfByCode {
       $pdfEntries = @(
         $apiEntries |
           Where-Object {
-            $fullName = [string]$_.FullName
-            $fullName -and
-            $fullName.StartsWith($categoryPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and
-            (-not $segment -or (Test-DcaPathSegment $fullName $segment)) -and
-            (-not $extension -or [System.IO.Path]::GetExtension($fullName) -ieq $extension)
-          } |
+          $fullName = [string]$_.FullName
+          $fileExtension = [System.IO.Path]::GetExtension($fullName)
+          $isWordFile = (
+            $fileExtension -ieq ".doc" -or
+            $fileExtension -ieq ".docx"
+          )
+
+          $fullName -and
+          $fullName.StartsWith(
+            $categoryPrefix,
+            [System.StringComparison]::OrdinalIgnoreCase
+          ) -and
+          (
+            -not $segment -or
+            (Test-DcaPathSegment -Path $fullName -Segment $segment)
+          ) -and
+          (
+            -not $extension -or
+            $fileExtension -ieq $extension
+          ) -and
+          (
+            -not $searchFolder.WordOnly -or
+            $isWordFile
+          )
+        } |
           Sort-Object FullName
       )
     }
@@ -197,21 +283,37 @@ function Select-DcaPdfByCode {
             Where-Object { Test-DcaPathSegment $_.FullName "Folhas NDT" } |
             Sort-Object FullName |
             ForEach-Object {
-              [PSCustomObject]@{
-                Name            = [string]$_.Name
-                BaseName        = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
-                FullName        = [string]$_.FullName
-                Extension       = ".slddrw"
-                DocumentType    = "NDT"
-                TypeDisplayName = "GD5_DCA_NDT"
-                IsNdt           = $true
-                FromVault       = $false
-              }
+            [PSCustomObject]@{
+              Name = [string]$_.Name
+              BaseName = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
+              FullName = [string]$_.FullName
+              Extension = ".slddrw"
+              DocumentType = "NDT"
+              TypeDisplayName = "GD5_DCA_NDT"
+              IsNdt = $true
+              FromVault = $false
             }
+          }
         )
       }
       else {
-        $pdfEntries = @(Get-DcaDiskPdfEntries -FolderPath $searchFolder.DirectoryPath | Sort-Object FullName)
+        $pdfEntries = @(
+          Get-DcaDiskPdfEntries `
+            -FolderPath $searchFolder.DirectoryPath |
+            Where-Object {
+            $fileExtension = [System.IO.Path]::GetExtension(
+              [string]$_.FullName
+            )
+
+            $isWordFile = (
+              $fileExtension -ieq ".doc" -or
+              $fileExtension -ieq ".docx"
+            )
+
+            -not $searchFolder.WordOnly -or $isWordFile
+          } |
+            Sort-Object FullName
+        )
       }
     }
 
@@ -223,6 +325,23 @@ function Select-DcaPdfByCode {
       $entryFullName = [string]$pdfEntry.FullName
       $entryDocumentType = [string]$searchFolder.DocumentType
       $entryDisplayName = [string]$searchFolder.DisplayName
+      $entryExtension = [System.IO.Path]::GetExtension($entryFullName)
+
+      # Quando a pesquisa do Vault ja classificou a entrada,
+      # preserva o tipo especifico, por exemplo XXDA ou XXRE.
+      if (
+        $pdfEntry.PSObject.Properties["DocumentType"] -and
+        -not [string]::IsNullOrWhiteSpace([string]$pdfEntry.DocumentType)
+      ) {
+        $entryDocumentType = [string]$pdfEntry.DocumentType
+      }
+
+      if (
+        $pdfEntry.PSObject.Properties["TypeDisplayName"] -and
+        -not [string]::IsNullOrWhiteSpace([string]$pdfEntry.TypeDisplayName)
+      ) {
+        $entryDisplayName = [string]$pdfEntry.TypeDisplayName
+      }
 
       # Folha NDT identificada pelo caminho, em qualquer categoria.
       if (Test-DcaPathSegment $entryFullName "Folhas NDT") {
@@ -242,18 +361,18 @@ function Select-DcaPdfByCode {
       if (-not $entryFullName -or -not $knownPaths.Add($entryFullName)) { continue }
 
       $matchingFiles.Add([PSCustomObject]@{
-          File               = $pdfEntry
-          FileExtension      = [System.IO.Path]::GetExtension($entryFullName)
-          SourceCode         = $parsedName.SourceCode
-          ClientRevision     = [string]$parsedName.ClientRevision
-          DocumentTitle      = $parsedName.DocumentTitle
-          DocumentType       = $entryDocumentType
-          TypeDisplayName    = $entryDisplayName
-          CodeParsed         = $parsedName.CodeParsed
-          NdtSheetType       = [string]$parsedName.NdtSheetType
-          FolderImport       = $false
-          PdmState           = Get-DcaPdmFileState -Entry $pdfEntry
-          TeamcenterItem     = $null
+          File = $pdfEntry
+          FileExtension = [System.IO.Path]::GetExtension($entryFullName)
+          SourceCode = $parsedName.SourceCode
+          ClientRevision = [string]$parsedName.ClientRevision
+          DocumentTitle = $parsedName.DocumentTitle
+          DocumentType = $entryDocumentType
+          TypeDisplayName = $entryDisplayName
+          CodeParsed = $parsedName.CodeParsed
+          NdtSheetType = [string]$parsedName.NdtSheetType
+          FolderImport = $false
+          PdmState = Get-DcaPdmFileState -Entry $pdfEntry
+          TeamcenterItem = $null
           TeamcenterRevision = $null
         })
     }
@@ -291,14 +410,14 @@ function Select-DcaPdfByCode {
     $chosenBefore = $previousNumbers.Contains($number)
 
     $revisionDisplay = if ([string]::IsNullOrWhiteSpace([string]$match.ClientRevision)) { "nao informada" } else { [string]$match.ClientRevision }
-    $nameDisplay     = if ([string]::IsNullOrWhiteSpace([string]$match.DocumentTitle))  { "nao informado" } else { [string]$match.DocumentTitle }
-    $stateDisplay    = if ([string]::IsNullOrWhiteSpace([string]$match.PdmState))       { "nao informado" } else { [string]$match.PdmState }
+    $nameDisplay = if ([string]::IsNullOrWhiteSpace([string]$match.DocumentTitle)) { "nao informado" } else { [string]$match.DocumentTitle }
+    $stateDisplay = if ([string]::IsNullOrWhiteSpace([string]$match.PdmState)) { "nao informado" } else { [string]$match.PdmState }
 
     $stateColor = switch ($stateDisplay) {
       "Aprovado"   { "Green" }
       "Obsoleto"   { "Red" }
       "Verificado" { "Cyan" }
-      default      { "Yellow" }
+      default { "Yellow" }
     }
 
     # O que ja foi escolhido antes aparece todo em cinza.

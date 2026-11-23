@@ -26,6 +26,50 @@ function Get-DcaTeamcenterRootException {
   return $Exception
 }
 
+# Le o nome interno do tipo (ex.: GD5_DCA_PROCESSORevision).
+function Get-DcaTeamcenterObjectTypeName {
+  param($ModelObject)
+
+  $obj = Get-DcaTeamcenterBaseObject $ModelObject
+  if ($null -eq $obj) { return "" }
+
+  foreach ($memberName in @("Type", "TypeObject")) {
+    $member = $obj.PSObject.Properties[$memberName]
+    if ($null -eq $member -or $null -eq $member.Value) { continue }
+
+    if ($member.Value -is [string]) { return $member.Value.Trim() }
+
+    $nameMember = $member.Value.PSObject.Properties["Name"]
+    if ($null -ne $nameMember) { return ([string]$nameMember.Value).Trim() }
+  }
+
+  return ""
+}
+
+# Sem tipo esperado, nao valida. Se o tipo nao puder ser lido, avisa e aceita.
+function Test-DcaTeamcenterRevisionType {
+  param(
+    $Revision,
+    [AllowEmptyString()][string]$ExpectedType = ""
+  )
+
+  $expected = $ExpectedType.Trim()
+  if ([string]::IsNullOrWhiteSpace($expected)) { return $true }
+
+  $actual = Get-DcaTeamcenterObjectTypeName $Revision
+  if ([string]::IsNullOrWhiteSpace($actual)) {
+    Write-Warn "Nao foi possivel ler o tipo da revisao; a validacao de tipo foi ignorada."
+    return $true
+  }
+
+  if ($actual -ieq $expected) { return $true }
+
+  if ($Details) {
+    Write-Host "  Revisao ignorada: tipo '$actual' difere de '$expected'." -ForegroundColor DarkGray
+  }
+  return $false
+}
+
 # Localiza um metodo publico pela quantidade de parametros.
 function Get-DcaTeamcenterObjectMethod {
   param(
@@ -608,7 +652,10 @@ function Find-DcaTeamcenterItemRevision {
 
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
-    [string]$ExpectedRevision
+    [string]$ExpectedRevision,
+
+    [AllowEmptyString()]
+    [string]$ExpectedRevisionType = ""
   )
 
   if ($null -eq $script:TeamcenterFunctions) {
@@ -635,10 +682,21 @@ function Find-DcaTeamcenterItemRevision {
     }
   }
 
+  if ($null -ne $revision -and
+    -not (Test-DcaTeamcenterRevisionType -Revision $revision -ExpectedType $ExpectedRevisionType)) {
+    $revision = $null
+  }
+
   # 2. getItem com os valores de empresa.
   if ($null -eq $revision) {
     $getItem = Get-TeamcenterMethod -MethodName "getItem" -ParameterCount 2
     $getRevision = Get-TeamcenterMethod -MethodName "getItemRevisionfromItem" -ParameterCount 1
+
+    if (-not (Test-DcaTeamcenterRevisionType -Revision $revision -ExpectedType $ExpectedRevisionType)) {
+      $item = $null
+      $revision = $null
+      continue
+    }
 
     $companies = @(
       ([string]$env:DCA_TC_DATASET_COMPANY).Trim()
@@ -716,6 +774,13 @@ function Find-DcaTeamcenterItemRevision {
           Get-DcaTeamcenterRevisionCandidates `
             -Candidates $queryCandidates `
             -GetRevisionMethod $getRevision
+        )
+
+        $destinations = @(
+          $destinations |
+            Where-Object {
+            Test-DcaTeamcenterRevisionType -Revision $_.Revision -ExpectedType $ExpectedRevisionType
+          }
         )
 
         if ($destinations.Count -gt 0) {

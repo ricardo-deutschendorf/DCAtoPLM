@@ -135,6 +135,12 @@ $script:TeamcenterItemLookupCache =
   [System.StringComparer]::OrdinalIgnoreCase
 )
 
+# Processos criados nesta execucao, usados no vinculo com a Pasta NDT.
+$script:DcaCreatedProcessRevisions =
+[System.Collections.Generic.Dictionary[string, object]]::new(
+  [System.StringComparer]::OrdinalIgnoreCase
+)
+
 # Os valores do .env possuem prioridade sobre os parametros
 # definidos na assinatura do script.
 if (-not [string]::IsNullOrWhiteSpace($env:DCA_VAULT_NAME)) {
@@ -279,6 +285,7 @@ $requiredFunctions =
   "ConvertFrom-PdfFileName",
   "Test-DcaCodeMatch",
   "Get-DcaPdmFileState",
+  "Test-DcaExcludedFolderPath",
   "Get-DcaPdmCardVariableValue",
   "Get-DcaCardRevisionVariableNames",
   "Convert-DcaOriginalDescription",
@@ -381,270 +388,284 @@ if ($missingFunctions.Count -gt 0) {
 # ============================================================
 # FUNCOES AUXILIARES DO FLUXO PRINCIPAL
 # ============================================================
+function Test-DcaAelItem {
+  param(
+    [string]$ItemCode,
+    [string]$FileName,
+    [string]$FullPath
+  )
+
+  return Test-DcaExcludedFolderPath -Path $FullPath
+}
 
 function Get-DcaBaseObject {
-    param($Object)
+  param($Object)
 
-    if ($null -eq $Object) { return $null }
-    if ($null -ne $Object.PSObject.BaseObject) { return $Object.PSObject.BaseObject }
-    return $Object
+  if ($null -eq $Object) { return $null }
+  if ($null -ne $Object.PSObject.BaseObject) { return $Object.PSObject.BaseObject }
+  return $Object
+}
+
+function Get-DcaImportLocationKey {
+  param([string]$DocumentType, [string]$ItemCode)
+  return ("{0}|{1}" -f $DocumentType.Trim(), $ItemCode.Trim()).ToUpperInvariant()
 }
 
 function ConvertTo-DcaVariableNames {
-    param(
-        [Parameter(Mandatory)][string]$Value,
-        [Parameter(Mandatory)][string]$EnvironmentName
-    )
+  param(
+    [Parameter(Mandatory)][string]$Value,
+    [Parameter(Mandatory)][string]$EnvironmentName
+  )
 
-    $names = @(
-        $Value -split '[|;]' |
-            ForEach-Object { ([string]$_).Trim() } |
-            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-            Select-Object -Unique
-    )
+  $names = @(
+    $Value -split '[|;]' |
+      ForEach-Object { ([string]$_).Trim() } |
+      Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+      Select-Object -Unique
+  )
 
-    if ($names.Count -eq 0) {
-        throw "$EnvironmentName nao possui nenhum nome de variavel valido no arquivo .env."
-    }
+  if ($names.Count -eq 0) {
+    throw "$EnvironmentName nao possui nenhum nome de variavel valido no arquivo .env."
+  }
 
-    return $names
+  return $names
 }
 
 function Get-DcaValidFilePathFromOutput {
-    param(
-        [Parameter(Mandatory)][object[]]$Outputs,
-        [Parameter(Mandatory)][string]$Operation
-    )
+  param(
+    [Parameter(Mandatory)][object[]]$Outputs,
+    [Parameter(Mandatory)][string]$Operation
+  )
 
-    $paths = @(
-        $Outputs |
-            Where-Object { $_ -is [string] } |
-            ForEach-Object {
-                $path = ([string]$_).Trim()
-                if (-not [string]::IsNullOrWhiteSpace($path) -and
-                    (Test-Path -LiteralPath $path -PathType Leaf)) {
-                    $path
-                }
-            }
-    )
-
-    if ($paths.Count -eq 0) {
-        throw "$Operation nao retornou um caminho de arquivo valido."
+  $paths = @(
+    $Outputs |
+      Where-Object { $_ -is [string] } |
+      ForEach-Object {
+      $path = ([string]$_).Trim()
+      if (-not [string]::IsNullOrWhiteSpace($path) -and
+        (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $path
+      }
     }
+  )
 
-    return [string]$paths[-1]
+  if ($paths.Count -eq 0) {
+    throw "$Operation nao retornou um caminho de arquivo valido."
+  }
+
+  return [string]$paths[-1]
 }
 
 function Get-DcaElapsedSeconds {
-    param($Duration)
+  param($Duration)
 
-    if ($null -eq $Duration) { return $null }
-    return [Math]::Round([double]$Duration.TotalSeconds, 2)
+  if ($null -eq $Duration) { return $null }
+  return [Math]::Round([double]$Duration.TotalSeconds, 2)
 }
 
 function Get-DcaResultSecondsTotal {
-    param(
-        [Parameter(Mandatory)][object[]]$Results,
-        [Parameter(Mandatory)][string]$PropertyName
-    )
+  param(
+    [Parameter(Mandatory)][object[]]$Results,
+    [Parameter(Mandatory)][string]$PropertyName
+  )
 
-    $total = (
-        $Results |
-            Where-Object { $null -ne $_.$PropertyName } |
-            Measure-Object -Property $PropertyName -Sum
-    ).Sum
+  $total = (
+    $Results |
+      Where-Object { $null -ne $_.$PropertyName } |
+      Measure-Object -Property $PropertyName -Sum
+  ).Sum
 
-    if ($null -eq $total) { return 0.0 }
-    return [double]$total
+  if ($null -eq $total) { return 0.0 }
+  return [double]$total
 }
 
 function New-DcaBatchResult {
-    param(
-        [Parameter(Mandatory)]$Document,
-        [string]$TeamcenterCode,
-        [bool]$ItemCreated,
-        [bool]$PdfImported,
-        [bool]$NdtDrawingImported,
-        [bool]$PdfImportedThisRun,
-        [bool]$DatasetAlreadyExists,
-        [bool]$WorkflowStarted,
-        [bool]$Succeeded,
-        [Parameter(Mandatory)][datetime]$StartedAt,
-        [Parameter(Mandatory)][datetime]$FinishedAt,
-        $DestinationDuration,
-        $PdfPreparationDuration,
-        $DatasetLookupDuration,
-        $PdfImportDuration,
-        $WorkflowDuration,
-        [AllowNull()][string]$ErrorMessage
-    )
+  param(
+    [Parameter(Mandatory)]$Document,
+    [string]$TeamcenterCode,
+    [bool]$ItemCreated,
+    [bool]$PdfImported,
+    [bool]$NdtDrawingImported,
+    [bool]$PdfImportedThisRun,
+    [bool]$DatasetAlreadyExists,
+    [bool]$WorkflowStarted,
+    [bool]$Succeeded,
+    [Parameter(Mandatory)][datetime]$StartedAt,
+    [Parameter(Mandatory)][datetime]$FinishedAt,
+    $DestinationDuration,
+    $PdfPreparationDuration,
+    $DatasetLookupDuration,
+    $PdfImportDuration,
+    $WorkflowDuration,
+    [AllowNull()][string]$ErrorMessage
+  )
 
-    [PSCustomObject]@{
-        ItemCode             = $Document.ItemCode
-        ItemName             = $Document.ItemName
-        TeamcenterCode       = $TeamcenterCode
-        ClientRevision       = $Document.ClientRevision
-        DocumentType         = $Document.DocumentType
-        PdmState             = $Document.PdmState
-        Approver             = [string]$Document.Approver
-        ApprovalDate         = [string]$Document.ApprovalDate
-        Operation            = [string]$Document.RequestedMode
-        ItemCreated          = $ItemCreated
-        PdfImported          = $PdfImported
-        NdtDrawingImported   = $NdtDrawingImported
-        PdfImportedThisRun   = $PdfImportedThisRun
-        DatasetAlreadyExists = $DatasetAlreadyExists
-        WorkflowStarted      = $WorkflowStarted
-        Succeeded            = $Succeeded
-        DocumentStartedAt    = $StartedAt.ToString("yyyy-MM-dd HH:mm:ss")
-        DocumentFinishedAt   = $FinishedAt.ToString("yyyy-MM-dd HH:mm:ss")
-        DurationSeconds      = [Math]::Round(($FinishedAt - $StartedAt).TotalSeconds, 2)
-        DestinationSeconds   = Get-DcaElapsedSeconds $DestinationDuration
-        PdfPreparationSeconds = Get-DcaElapsedSeconds $PdfPreparationDuration
-        DatasetLookupSeconds = Get-DcaElapsedSeconds $DatasetLookupDuration
-        PdfImportSeconds     = Get-DcaElapsedSeconds $PdfImportDuration
-        WorkflowSeconds      = Get-DcaElapsedSeconds $WorkflowDuration
-        SourceFile           = [string]$Document.SelectedPdf.File.FullName
-        NdtPdfFile           = if ($null -ne $Document.NdtPdfFile) {
-            [string]$Document.NdtPdfFile.FullName
-        } else {
-            ""
-        }
-        NdtDrawingFile       = if ($null -ne $Document.NdtDrawingFile) {
-            [string]$Document.NdtDrawingFile.FullName
-        } else {
-            ""
-        }
-        ErrorMessage         = $ErrorMessage
+  [PSCustomObject]@{
+    ItemCode = $Document.ItemCode
+    ItemName = $Document.ItemName
+    TeamcenterCode = $TeamcenterCode
+    ClientRevision = $Document.ClientRevision
+    DocumentType = $Document.DocumentType
+    PdmState = $Document.PdmState
+    Approver = [string]$Document.Approver
+    ApprovalDate = [string]$Document.ApprovalDate
+    Operation = [string]$Document.RequestedMode
+    ItemCreated = $ItemCreated
+    PdfImported = $PdfImported
+    NdtDrawingImported = $NdtDrawingImported
+    PdfImportedThisRun = $PdfImportedThisRun
+    DatasetAlreadyExists = $DatasetAlreadyExists
+    WorkflowStarted = $WorkflowStarted
+    Succeeded = $Succeeded
+    DocumentStartedAt = $StartedAt.ToString("yyyy-MM-dd HH:mm:ss")
+    DocumentFinishedAt = $FinishedAt.ToString("yyyy-MM-dd HH:mm:ss")
+    DurationSeconds = [Math]::Round(($FinishedAt - $StartedAt).TotalSeconds, 2)
+    DestinationSeconds = Get-DcaElapsedSeconds $DestinationDuration
+    PdfPreparationSeconds = Get-DcaElapsedSeconds $PdfPreparationDuration
+    DatasetLookupSeconds = Get-DcaElapsedSeconds $DatasetLookupDuration
+    PdfImportSeconds = Get-DcaElapsedSeconds $PdfImportDuration
+    WorkflowSeconds = Get-DcaElapsedSeconds $WorkflowDuration
+    SourceFile = [string]$Document.SelectedPdf.File.FullName
+    NdtPdfFile = if ($null -ne $Document.NdtPdfFile) {
+      [string]$Document.NdtPdfFile.FullName
+    } else {
+      ""
     }
+    NdtDrawingFile = if ($null -ne $Document.NdtDrawingFile) {
+      [string]$Document.NdtDrawingFile.FullName
+    } else {
+      ""
+    }
+    ErrorMessage = $ErrorMessage
+  }
 }
 
 function New-DcaRetrySelectedDocument {
-    param([Parameter(Mandatory)]$RetryRow)
+  param([Parameter(Mandatory)]$RetryRow)
 
-    $sourcePath = [string]$RetryRow.SourceFile
-    $sheetType = ""
+  $sourcePath = [string]$RetryRow.SourceFile
+  $sheetType = ""
 
-    if ([string]$RetryRow.DocumentType -eq "NDT" -and
-      $sourcePath -match '(?i)\[(?<NdtType>MPI|FPI)\]') {
-        $sheetType = ([string]$Matches.NdtType).ToUpperInvariant()
+  if ([string]$RetryRow.DocumentType -eq "NDT" -and
+    $sourcePath -match '(?i)\[(?<NdtType>MPI|FPI)\]') {
+    $sheetType = ([string]$Matches.NdtType).ToUpperInvariant()
+  }
+
+  $file = [PSCustomObject]@{
+    Name = [System.IO.Path]::GetFileName($sourcePath)
+    BaseName = [System.IO.Path]::GetFileNameWithoutExtension($sourcePath)
+    FullName = $sourcePath
+    FromVault = $true
+  }
+
+  [PSCustomObject]@{
+    SelectedPdf = [PSCustomObject]@{
+      File = $file
+      SourceCode = [string]$RetryRow.ItemCode
+      ClientRevision = [string]$RetryRow.ClientRevision
+      DocumentTitle = [string]$RetryRow.ItemName
+      DocumentType = [string]$RetryRow.DocumentType
+      NdtSheetType = $sheetType
+      TypeDisplayName = [string]$RetryRow.DocumentType
+      CodeParsed = $true
+      PdmState = [string]$RetryRow.PdmState
+      FolderImport = $true
+      TeamcenterItem = $null
+      TeamcenterRevision = $null
+      RetryMode = if ([string]::IsNullOrWhiteSpace([string]$RetryRow.RetryMode)) {
+        "CreateItem"
+      } else {
+        [string]$RetryRow.RetryMode
+      }
+      Approver = [string]$RetryRow.Approver
+      ApprovalDate = [string]$RetryRow.ApprovalDate
+      PreviousError = [string]$RetryRow.PreviousError
     }
-
-    $file = [PSCustomObject]@{
-        Name      = [System.IO.Path]::GetFileName($sourcePath)
-        BaseName  = [System.IO.Path]::GetFileNameWithoutExtension($sourcePath)
-        FullName  = $sourcePath
-        FromVault = $true
-    }
-
-    [PSCustomObject]@{
-        SelectedPdf = [PSCustomObject]@{
-            File               = $file
-            SourceCode         = [string]$RetryRow.ItemCode
-            ClientRevision     = [string]$RetryRow.ClientRevision
-            DocumentTitle      = [string]$RetryRow.ItemName
-            DocumentType       = [string]$RetryRow.DocumentType
-            NdtSheetType       = $sheetType
-            TypeDisplayName    = [string]$RetryRow.DocumentType
-            CodeParsed         = $true
-            PdmState           = [string]$RetryRow.PdmState
-            FolderImport       = $true
-            TeamcenterItem     = $null
-            TeamcenterRevision = $null
-            RetryMode          = if ([string]::IsNullOrWhiteSpace([string]$RetryRow.RetryMode)) {
-                "CreateItem"
-            } else {
-                [string]$RetryRow.RetryMode
-            }
-            Approver           = [string]$RetryRow.Approver
-            ApprovalDate       = [string]$RetryRow.ApprovalDate
-            PreviousError      = [string]$RetryRow.PreviousError
-        }
-    }
+  }
 }
 
 function Show-DcaNdtLinkResult {
-    param(
-        [Parameter(Mandatory)]$Result,
-        [Parameter(Mandatory)][string]$ItemCode,
-        [switch]$ProcessJustCreated
-    )
+  param(
+    [Parameter(Mandatory)]$Result,
+    [Parameter(Mandatory)][string]$ItemCode,
+    [switch]$ProcessJustCreated
+  )
 
-    switch ([string]$Result.Status) {
-        "Vinculado" {
-            Write-Success "NDT vinculado a Pasta NDT do Processo '$ItemCode'."
-        }
-        "JaVinculado" {
-            if ($Details) {
-                Write-Host "  O NDT ja estava vinculado ao Processo '$ItemCode'." -ForegroundColor DarkGray
-            }
-        }
-        "ProcessoNaoEncontrado" {
-            if ($ProcessJustCreated) {
-                Write-Warn "O Processo '$ItemCode' foi criado, mas ainda nao foi localizado para receber o vinculo NDT."
-            }
-            else {
-                Write-Warn "O NDT '$ItemCode' foi importado, mas o Processo ainda nao existe. O NDT permanecera no Teamcenter para vinculacao posterior."
-            }
-        }
-        "NaoConfirmado" {
-            Write-Warn "O vinculo do NDT '$ItemCode' foi solicitado, mas nao foi confirmado."
-        }
-        "Erro" {
-            Write-Warn "O NDT foi importado, mas o vinculo falhou: $($Result.ErrorMessage)"
-        }
-        default {
-            Write-Warn "O vinculo do NDT retornou estado inesperado: '$($Result.Status)'."
-        }
+  switch ([string]$Result.Status) {
+    "Vinculado" {
+      Write-Success "NDT vinculado a Pasta NDT do Processo '$ItemCode'."
     }
+    "JaVinculado" {
+      if ($Details) {
+        Write-Host "  O NDT ja estava vinculado ao Processo '$ItemCode'." -ForegroundColor DarkGray
+      }
+    }
+    "ProcessoNaoEncontrado" {
+      if ($ProcessJustCreated) {
+        Write-Warn "O Processo '$ItemCode' foi criado, mas ainda nao foi localizado para receber o vinculo NDT."
+      }
+      else {
+        Write-Warn "O NDT '$ItemCode' foi importado, mas o Processo ainda nao existe. O NDT permanecera no Teamcenter para vinculacao posterior."
+      }
+    }
+    "NaoConfirmado" {
+      Write-Warn "O vinculo do NDT '$ItemCode' foi solicitado, mas nao foi confirmado."
+    }
+    "Erro" {
+      Write-Warn "O NDT foi importado, mas o vinculo falhou: $($Result.ErrorMessage)"
+    }
+    default {
+      Write-Warn "O vinculo do NDT retornou estado inesperado: '$($Result.Status)'."
+    }
+  }
 }
 
 function Show-DcaDocumentTimes {
-    param(
-        [string]$Title = "Tempo das principais etapas:",
-        $Destination,
-        $PdfPreparation,
-        $DatasetLookup,
-        $PdfImport,
-        $Workflow,
-        [Parameter(Mandatory)]$Total,
-        [bool]$DatasetAlreadyExists,
-        [bool]$DatasetLookupRequired,
-        [bool]$Failure
-    )
+  param(
+    [string]$Title = "Tempo das principais etapas:",
+    $Destination,
+    $PdfPreparation,
+    $DatasetLookup,
+    $PdfImport,
+    $Workflow,
+    [Parameter(Mandatory)]$Total,
+    [bool]$DatasetAlreadyExists,
+    [bool]$DatasetLookupRequired,
+    [bool]$Failure
+  )
 
-    if (-not $Details) { return }
+  if (-not $Details) { return }
 
-    Write-Host ""
-    Write-Host "  $Title" -ForegroundColor Cyan
+  Write-Host ""
+  Write-Host "  $Title" -ForegroundColor Cyan
 
-    $times = [ordered]@{
-        "Destino Teamcenter" = $Destination
-        "Preparacao do PDF"  = $PdfPreparation
-        "Busca do Dataset"   = $DatasetLookup
-        "Importacao do PDF"  = $PdfImport
-        "Workflow"           = $Workflow
+  $times = [ordered]@{
+    "Destino Teamcenter" = $Destination
+    "Preparacao do PDF"  = $PdfPreparation
+    "Busca do Dataset"   = $DatasetLookup
+    "Importacao do PDF"  = $PdfImport
+    "Workflow"           = $Workflow
+  }
+
+  foreach ($entry in $times.GetEnumerator()) {
+    if ($null -ne $entry.Value) {
+      Write-Host ("    {0,-22} {1,8:N2} s" -f ($entry.Key + ":"), $entry.Value.TotalSeconds) -ForegroundColor DarkGray
     }
-
-    foreach ($entry in $times.GetEnumerator()) {
-        if ($null -ne $entry.Value) {
-            Write-Host ("    {0,-22} {1,8:N2} s" -f ($entry.Key + ":"), $entry.Value.TotalSeconds) -ForegroundColor DarkGray
-        }
-        elseif ($entry.Key -eq "Busca do Dataset" -and -not $DatasetLookupRequired) {
-            Write-Host "    Busca do Dataset:       nao necessaria" -ForegroundColor DarkGray
-        }
-        elseif ($entry.Key -eq "Importacao do PDF" -and $DatasetAlreadyExists) {
-            Write-Host "    Importacao do PDF:      Dataset ja existente" -ForegroundColor DarkGray
-        }
-        elseif ($entry.Key -eq "Workflow") {
-            Write-Host "    Workflow:               nao executado" -ForegroundColor DarkGray
-        }
+    elseif ($entry.Key -eq "Busca do Dataset" -and -not $DatasetLookupRequired) {
+      Write-Host "    Busca do Dataset:       nao necessaria" -ForegroundColor DarkGray
     }
+    elseif ($entry.Key -eq "Importacao do PDF" -and $DatasetAlreadyExists) {
+      Write-Host "    Importacao do PDF:      Dataset ja existente" -ForegroundColor DarkGray
+    }
+    elseif ($entry.Key -eq "Workflow") {
+      Write-Host "    Workflow:               nao executado" -ForegroundColor DarkGray
+    }
+  }
 
-    $label = if ($Failure) { "Total ate a falha:" } else { "Total do documento:" }
-    $color = if ($Failure) { "Yellow" } else { "Gray" }
-    Write-Host ("    {0,-22} {1,8:N2} s" -f $label, $Total.TotalSeconds) -ForegroundColor $color
-    Write-Host ""
+  $label = if ($Failure) { "Total ate a falha:" } else { "Total do documento:" }
+  $color = if ($Failure) { "Yellow" } else { "Gray" }
+  Write-Host ("    {0,-22} {1,8:N2} s" -f $label, $Total.TotalSeconds) -ForegroundColor $color
+  Write-Host ""
 }
 
 # ============================================================
@@ -1030,6 +1051,9 @@ function Invoke-DcaMain {
   $obsoleteSkipped =
   [System.Collections.Generic.List[string]]::new()
 
+  $aelSkipped =
+  [System.Collections.Generic.List[string]]::new()
+
   for (
     $documentIndex = 0
     $documentIndex -lt $selectedDocuments.Count
@@ -1051,10 +1075,110 @@ function Invoke-DcaMain {
     $documentTitle =
     [string]$selectedPdf.DocumentTitle
 
+    # XXDA e XXRE possuem nomes no formato:
+    #   EDERE - 001 LOG BOOK DE CROMO E DESIDROGENACAO
+    #
+    # Para esses documentos:
+    #   Codigo Teamcenter: EDERE - 001
+    #   Descricao:         LOG BOOK DE CROMO E DESIDROGENACAO
+    #
+    # FP - XXRE Dimensional permanece com a regra atual.
+    $selectedTypeDisplayName =
+    ([string]$selectedPdf.TypeDisplayName).Trim()
+
+    $selectedFilePath =
+    ([string]$selectedPdf.File.FullName).Trim()
+
+    $isXxdaDocument =
+    (
+      $selectedTypeDisplayName -ieq "XXDA - somente Dataset" -or
+      (Test-DcaPathSegment -Path $selectedFilePath -Segment "XXDA")
+    )
+
+    $isXxreDocument =
+    (
+      $selectedTypeDisplayName -ieq "XXRE - somente Dataset" -or
+      (Test-DcaPathSegment -Path $selectedFilePath -Segment "XXRE")
+    )
+
+    if ($isXxdaDocument -or $isXxreDocument) {
+
+      $wordBaseName =
+      ([string]$selectedPdf.File.BaseName).Trim()
+
+      # Exemplo:
+      # EDERE - 001 LOG BOOK... -> codigo EDERE - 001
+      #
+      # O prefixo pode conter letras ou numeros.
+      if (
+        $wordBaseName -match
+        '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)(?:\s+(?<Title>.+))?$'
+      ) {
+
+        $parsedWordCode =
+        (
+          $Matches["Code"].Trim() +
+          " - " +
+          $Matches["Number"].Trim()
+        ).ToUpperInvariant()
+
+        $parsedWordTitle =
+        ([string]$Matches["Title"]).Trim()
+
+        $itemCodeFromFile =
+        $parsedWordCode
+
+        if (
+          -not [string]::IsNullOrWhiteSpace(
+            $parsedWordTitle
+          )
+        ) {
+          $documentTitle =
+          $parsedWordTitle
+        }
+
+        if ($Details) {
+          Write-Host (
+            "  Documento Word de XXDA/XXRE interpretado:"
+          ) -ForegroundColor Cyan
+
+          Write-Host (
+            "    Arquivo:   '$wordBaseName'"
+          ) -ForegroundColor DarkGray
+
+          Write-Host (
+            "    Codigo:    '$itemCodeFromFile'"
+          ) -ForegroundColor DarkGray
+
+          Write-Host (
+            "    Descricao: '$documentTitle'"
+          ) -ForegroundColor DarkGray
+        }
+      }
+      else {
+        throw (
+          "Nao foi possivel separar o codigo e a descricao do " +
+          "documento Word de XXDA/XXRE: '$wordBaseName'. " +
+          "Formato esperado: PREFIXO - NUMERO DESCRICAO."
+        )
+      }
+    }
+
     # Documentos Obsoletos no PDM nao sobem ao Teamcenter.
     if (([string]$selectedPdf.PdmState).Trim() -ieq "Obsoleto") {
 
       $obsoleteSkipped.Add([string]$selectedPdf.File.Name)
+
+      continue
+    }
+
+    # Itens AEL (pasta excluida) nao sobem ao Teamcenter.
+    if (Test-DcaAelItem `
+      -ItemCode $itemCodeFromFile `
+      -FileName ([string]$selectedPdf.File.Name) `
+      -FullPath ([string]$selectedPdf.File.FullName)) {
+
+      $aelSkipped.Add([string]$selectedPdf.File.Name)
 
       continue
     }
@@ -1296,6 +1420,34 @@ function Invoke-DcaMain {
           "'$itemCodeFromFile' ou Enter para ignorar"
         )
       }
+
+      elseif ($documentType -in @("XXDA", "XXRE")) {
+
+        Write-Warn (
+          "A revisao do documento Word nao foi encontrada " +
+          "no cartao de dados."
+        )
+
+        $clientRevision =
+        Read-Host (
+          "Digite a revisao inicial para o novo Item " +
+          "'$itemCodeFromFile' ou Enter para ignorar"
+        )
+      }
+      elseif ($documentType -eq "DatasetOnly") {
+
+        Write-Warn (
+          "A revisao do documento dimensional nao foi encontrada " +
+          "no cartao de dados."
+        )
+
+        $clientRevision =
+        Read-Host (
+          "Digite a revisao existente no Teamcenter para " +
+          "'$itemCodeFromFile' ou Enter para ignorar"
+        )
+      }
+
       elseif ($documentType -eq "DatasetOnly") {
 
         Write-Warn (
@@ -1520,12 +1672,26 @@ function Invoke-DcaMain {
     }
   }
 
+  if ($aelSkipped.Count -gt 0) {
+
+    Write-Host ""
+
+    Write-Warn (
+      "Itens AEL ignorados ($($aelSkipped.Count)); " +
+      "nao serao enviados ao Teamcenter:"
+    )
+
+    foreach ($skippedName in $aelSkipped) {
+      Write-Host "    $skippedName" -ForegroundColor DarkGray
+    }
+  }
+
   if ($preparedDocuments.Count -eq 0) {
 
-    if ($obsoleteSkipped.Count -gt 0) {
+    if ($obsoleteSkipped.Count -gt 0 -or $aelSkipped.Count -gt 0) {
 
       Write-Warn (
-        "Todos os documentos estao Obsoletos no PDM. " +
+        "Todos os documentos foram ignorados (Obsoletos/AEL). " +
         "Nada foi enviado ao Teamcenter."
       )
 
@@ -1676,6 +1842,9 @@ function Invoke-DcaMain {
     # Para Norma Externa, por exemplo:
     #   - revisao documental do Dataset: 07-1998;
     #   - item_revision_id no Teamcenter: 001.
+    $expectedRevisionType = ""
+    $lookupTypeConfiguration = $null
+
     $expectedTeamcenterRevision =
     [string]$document.ClientRevision
 
@@ -1687,15 +1856,20 @@ function Invoke-DcaMain {
         -ClientRevision $document.ClientRevision `
         -TeamcenterEnvironment $script:TeamcenterEnvironment
 
-      if (
-        $null -ne $lookupTypeConfiguration -and
-        -not [string]::IsNullOrWhiteSpace(
-          [string]$lookupTypeConfiguration.TeamcenterRevisionId
-        )
-      ) {
+      if ($null -ne $lookupTypeConfiguration) {
 
-        $expectedTeamcenterRevision =
-        [string]$lookupTypeConfiguration.TeamcenterRevisionId
+        $expectedRevisionType =
+        ([string]$lookupTypeConfiguration.RevisionType).Trim()
+
+        if (
+          -not [string]::IsNullOrWhiteSpace(
+            [string]$lookupTypeConfiguration.TeamcenterRevisionId
+          )
+        ) {
+
+          $expectedTeamcenterRevision =
+          [string]$lookupTypeConfiguration.TeamcenterRevisionId
+        }
       }
     }
 
@@ -1742,7 +1916,8 @@ function Invoke-DcaMain {
     $lookupResult =
     Find-DcaTeamcenterItemRevision `
       -ItemCode $document.ItemCode `
-      -ExpectedRevision $expectedTeamcenterRevision
+      -ExpectedRevision $expectedTeamcenterRevision `
+      -ExpectedRevisionType $expectedRevisionType
 
     Write-Info (
       "Resultado da consulta: " +
@@ -2032,24 +2207,40 @@ function Invoke-DcaMain {
     }
   }
 
-  $confirmationMessage =
-  if ($processDocuments.Count -gt 0) {
+  # Ambiente de Processo exige "PROCESSO <quantidade>"; Teste aceita "SIM".
+  $isProcessEnvironment = ($script:TeamcenterEnvironment -eq "Processo")
 
-    "Confira os documentos e os dados de aprovacao acima. " +
-    "Digite SIM para continuar ou pressione Enter para abortar"
+  $requiredAnswer =
+  if ($isProcessEnvironment) {
+    "PROCESSO $($preparedDocuments.Count)"
   }
   else {
+    "SIM"
+  }
 
+  $confirmationMessage =
+  if ($processDocuments.Count -gt 0) {
+    "Confira os documentos e os dados de aprovacao acima. " +
+    "Digite $requiredAnswer para continuar ou pressione Enter para abortar"
+  }
+  else {
     "Confira os documentos acima. " +
-    "Digite SIM para continuar ou pressione Enter para abortar"
+    "Digite $requiredAnswer para continuar ou pressione Enter para abortar"
   }
 
   $confirmation =
-  Read-Host $confirmationMessage
+  ([string](Read-Host $confirmationMessage)).Trim() -replace '\s+', ' '
 
-  if (
-    $confirmation.Trim() -ine "SIM"
-  ) {
+  # Processo diferencia maiusculas de minusculas; Teste nao.
+  $confirmed =
+  if ($isProcessEnvironment) {
+    $confirmation -ceq $requiredAnswer
+  }
+  else {
+    $confirmation -ieq $requiredAnswer
+  }
+
+  if (-not $confirmed) {
 
     Write-AnimatedLine ""
 
@@ -2100,17 +2291,17 @@ function Invoke-DcaMain {
 
     # Tempos e estado do documento atual.
     $destinationStartedAt = $pdfPreparationStartedAt =
-      $datasetLookupStartedAt = $pdfImportStartedAt =
-      $workflowStartedAt = $null
+    $datasetLookupStartedAt = $pdfImportStartedAt =
+    $workflowStartedAt = $null
 
     $destinationDuration = $pdfPreparationDuration =
-      $datasetLookupDuration = $pdfImportDuration =
-      $workflowDuration = $null
+    $datasetLookupDuration = $pdfImportDuration =
+    $workflowDuration = $null
 
     $createdCode = $null
     $itemCreated = $pdfImported = $ndtDrawingImported =
-      $datasetAlreadyExists = $pdfImportedThisRun =
-      $workflowStarted = $false
+    $datasetAlreadyExists = $pdfImportedThisRun =
+    $workflowStarted = $false
 
     Write-AnimatedLine ""
 
@@ -2240,6 +2431,20 @@ function Invoke-DcaMain {
         Write-Success (
           "Item criado: $createdCode"
         )
+
+        # Guarda o Processo criado para o vinculo com a Pasta NDT. A saved
+        # query pode devolver outro tipo de Item com o mesmo codigo.
+        if ($document.DocumentType -ieq "Processo") {
+
+          $script:DcaCreatedProcessRevisions[
+          ([string]$document.ItemCode).Trim().ToUpperInvariant()
+          ] = [PSCustomObject]@{
+            Item = $teamcenterItem
+            Revision = $teamcenterRevision
+            ItemType = "DCA PROCESSO"
+          }
+        }
+
         # Quando um Processo for criado, procura Folhas NDT que ja
         # existiam no Teamcenter e vincula seus desenhos a Pasta NDT.
         # Isso cobre NDTs importados em execucoes anteriores.
@@ -2614,7 +2819,7 @@ function Invoke-DcaMain {
             -Revision $teamcenterRevision
         )
 
-        $importLocations[[string]$document.ItemCode] =
+        $importLocations[(Get-DcaImportLocationKey $document.DocumentType $document.ItemCode)] =
         [PSCustomObject]@{
           SourceCode = [string]$document.ItemCode
           Environment = [string]$script:TeamcenterEnvironment
@@ -2764,8 +2969,9 @@ function Invoke-DcaMain {
         $workflowStarted =
         $true
 
-        if ($importLocations.ContainsKey([string]$document.ItemCode)) {
-          $importLocations[[string]$document.ItemCode].Workflow =
+        $locationKey = Get-DcaImportLocationKey $document.DocumentType $document.ItemCode
+        if ($importLocations.ContainsKey($locationKey)) {
+          $importLocations[$locationKey].Workflow =
           "$workflowTemplate ($workflowLabel)"
         }
 
@@ -2774,16 +2980,16 @@ function Invoke-DcaMain {
         )
       }
       if ($Details) {
-      Show-DcaDocumentTimes `
-        -Destination $destinationDuration `
-        -PdfPreparation $pdfPreparationDuration `
-        -DatasetLookup $datasetLookupDuration `
-        -PdfImport $pdfImportDuration `
-        -Workflow $workflowDuration `
-        -Total ((Get-Date) - $documentStartedAt) `
-        -DatasetAlreadyExists $datasetAlreadyExists `
-        -DatasetLookupRequired $shouldCheckExistingDataset `
-        -Failure $false
+        Show-DcaDocumentTimes `
+          -Destination $destinationDuration `
+          -PdfPreparation $pdfPreparationDuration `
+          -DatasetLookup $datasetLookupDuration `
+          -PdfImport $pdfImportDuration `
+          -Workflow $workflowDuration `
+          -Total ((Get-Date) - $documentStartedAt) `
+          -DatasetAlreadyExists $datasetAlreadyExists `
+          -DatasetLookupRequired $shouldCheckExistingDataset `
+          -Failure $false
       }
 
       # ==================================================
@@ -2791,27 +2997,26 @@ function Invoke-DcaMain {
       # ==================================================
       $documentFinishedAt = Get-Date
 
-
       $batchResults.Add((
-        New-DcaBatchResult `
-          -Document $document `
-          -TeamcenterCode $createdCode `
-          -ItemCreated $itemCreated `
-          -PdfImported $pdfImported `
-          -NdtDrawingImported $ndtDrawingImported `
-          -PdfImportedThisRun $pdfImportedThisRun `
-          -DatasetAlreadyExists $datasetAlreadyExists `
-          -WorkflowStarted $workflowStarted `
-          -Succeeded $true `
-          -StartedAt $documentStartedAt `
-          -FinishedAt $documentFinishedAt `
-          -DestinationDuration $destinationDuration `
-          -PdfPreparationDuration $pdfPreparationDuration `
-          -DatasetLookupDuration $datasetLookupDuration `
-          -PdfImportDuration $pdfImportDuration `
-          -WorkflowDuration $workflowDuration `
-          -ErrorMessage $null
-      ))
+          New-DcaBatchResult `
+            -Document $document `
+            -TeamcenterCode $createdCode `
+            -ItemCreated $itemCreated `
+            -PdfImported $pdfImported `
+            -NdtDrawingImported $ndtDrawingImported `
+            -PdfImportedThisRun $pdfImportedThisRun `
+            -DatasetAlreadyExists $datasetAlreadyExists `
+            -WorkflowStarted $workflowStarted `
+            -Succeeded $true `
+            -StartedAt $documentStartedAt `
+            -FinishedAt $documentFinishedAt `
+            -DestinationDuration $destinationDuration `
+            -PdfPreparationDuration $pdfPreparationDuration `
+            -DatasetLookupDuration $datasetLookupDuration `
+            -PdfImportDuration $pdfImportDuration `
+            -WorkflowDuration $workflowDuration `
+            -ErrorMessage $null
+        ))
     }
 
     # Uma falha neste documento e registrada no lote, mas nao
@@ -2929,41 +3134,41 @@ function Invoke-DcaMain {
       }
 
       if ($Details) {
-      Show-DcaDocumentTimes `
-        -Title "Tempo ate a falha:" `
-        -Destination $destinationDuration `
-        -PdfPreparation $pdfPreparationDuration `
-        -DatasetLookup $datasetLookupDuration `
-        -PdfImport $pdfImportDuration `
-        -Workflow $workflowDuration `
-        -Total ($failureTime - $documentStartedAt) `
-        -DatasetAlreadyExists $datasetAlreadyExists `
-        -DatasetLookupRequired $shouldCheckExistingDataset `
-        -Failure $true
+        Show-DcaDocumentTimes `
+          -Title "Tempo ate a falha:" `
+          -Destination $destinationDuration `
+          -PdfPreparation $pdfPreparationDuration `
+          -DatasetLookup $datasetLookupDuration `
+          -PdfImport $pdfImportDuration `
+          -Workflow $workflowDuration `
+          -Total ($failureTime - $documentStartedAt) `
+          -DatasetAlreadyExists $datasetAlreadyExists `
+          -DatasetLookupRequired $shouldCheckExistingDataset `
+          -Failure $true
       }
 
       $documentFinishedAt = Get-Date
 
       $batchResults.Add((
-        New-DcaBatchResult `
-          -Document $document `
-          -TeamcenterCode $createdCode `
-          -ItemCreated $itemCreated `
-          -PdfImported $pdfImported `
-          -NdtDrawingImported $ndtDrawingImported `
-          -PdfImportedThisRun $pdfImportedThisRun `
-          -DatasetAlreadyExists $datasetAlreadyExists `
-          -WorkflowStarted $workflowStarted `
-          -Succeeded $false `
-          -StartedAt $documentStartedAt `
-          -FinishedAt $documentFinishedAt `
-          -DestinationDuration $destinationDuration `
-          -PdfPreparationDuration $pdfPreparationDuration `
-          -DatasetLookupDuration $datasetLookupDuration `
-          -PdfImportDuration $pdfImportDuration `
-          -WorkflowDuration $workflowDuration `
-          -ErrorMessage $_.Exception.Message
-      ))
+          New-DcaBatchResult `
+            -Document $document `
+            -TeamcenterCode $createdCode `
+            -ItemCreated $itemCreated `
+            -PdfImported $pdfImported `
+            -NdtDrawingImported $ndtDrawingImported `
+            -PdfImportedThisRun $pdfImportedThisRun `
+            -DatasetAlreadyExists $datasetAlreadyExists `
+            -WorkflowStarted $workflowStarted `
+            -Succeeded $false `
+            -StartedAt $documentStartedAt `
+            -FinishedAt $documentFinishedAt `
+            -DestinationDuration $destinationDuration `
+            -PdfPreparationDuration $pdfPreparationDuration `
+            -DatasetLookupDuration $datasetLookupDuration `
+            -PdfImportDuration $pdfImportDuration `
+            -WorkflowDuration $workflowDuration `
+            -ErrorMessage $_.Exception.Message
+        ))
 
       Write-Failure (
         "$($document.ItemCode): " +
@@ -2989,7 +3194,6 @@ function Invoke-DcaMain {
       Add-DcaNdtDrawingToProcessFolder `
         -NdtRevision $pendingLink.Revision `
         -ProcessItemCode $pendingLink.ItemCode
-
 
       Show-DcaNdtLinkResult `
         -Result $linkResult `
@@ -3124,10 +3328,9 @@ function Invoke-DcaMain {
 
       Write-Success $successMessage
 
-      if ($importLocations.ContainsKey([string]$result.ItemCode)) {
-
-        Show-DcaNdtImportLocation `
-          -Location $importLocations[[string]$result.ItemCode]
+      $locationKey = Get-DcaImportLocationKey $result.DocumentType $result.ItemCode
+      if ($importLocations.ContainsKey($locationKey)) {
+        Show-DcaNdtImportLocation -Location $importLocations[$locationKey]
       }
     }
     elseif (
