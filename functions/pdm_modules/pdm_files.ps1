@@ -71,7 +71,7 @@ function Search-DcaVaultPdfEntries {
       continue
     }
 
-        $extension = [System.IO.Path]::GetExtension($name)
+    $extension = [System.IO.Path]::GetExtension($name)
     $isPdf = $extension -ieq ".pdf"
     $isDrawing = $extension -ieq ".slddrw"
     $isWord = $extension -ieq ".doc" -or $extension -ieq ".docx"
@@ -81,8 +81,8 @@ function Search-DcaVaultPdfEntries {
       @(
         $fullName -split '[\\/]' |
           Where-Object {
-            ([string]$_).Trim() -ieq "Folhas NDT"
-          }
+          ([string]$_).Trim() -ieq "Folhas NDT"
+        }
       ).Count -gt 0
     )
 
@@ -147,7 +147,7 @@ function Search-DcaVaultPdfEntries {
           IsNdt = [bool]$isDrawing
           IsWord = [bool]$isWord
           FromVault = $true
-        })
+      })
     }
     elseif ($allowed -and $Details) {
       Write-Host (
@@ -208,8 +208,9 @@ function Get-DcaDiskPdfEntries {
     $isPdf = $extension -ieq ".pdf"
     $isWord = $extension -ieq ".doc" -or $extension -ieq ".docx"
 
-    $wordCategory = if ($isWord) {
-      [string](Get-DcaWordCategoryFromPath -Path $fullName)
+    $wordCategory =
+    if ($isWord) {
+      Get-DcaWordCategoryFromPath -Path $fullName
     }
     else {
       $null
@@ -234,15 +235,15 @@ function Get-DcaDiskPdfEntries {
     }
 
     [PSCustomObject]@{
-      Name            = [string]$file.Name
-      BaseName        = ([string][System.IO.Path]::GetFileNameWithoutExtension($file.Name)).Trim()
-      FullName        = $fullName
-      Extension       = $extension
-      DocumentType    = if ($isWord) { "DatasetOnly" } else { $null }
+      Name = [string]$file.Name
+      BaseName = ([string][System.IO.Path]::GetFileNameWithoutExtension($file.Name)).Trim()
+      FullName = $fullName
+      Extension = $extension
+      DocumentType = if ($isWord) { "DatasetOnly" } else { $null }
       TypeDisplayName = $typeDisplayName
-      IsNdt           = $false
-      IsWord          = [bool]$isWord
-      FromVault       = $false
+      IsNdt = $false
+      IsWord = [bool]$isWord
+      FromVault = $false
     }
   }
 
@@ -276,7 +277,7 @@ function Confirm-DcaLocalPdf {
 
     $inXxreFolder = Test-DcaPathSegment `
       -Path $entryPath `
-      -Segment "XXRE Dimensional"
+      -Segment "XXRE"
 
     if (-not $inXxdaFolder -and -not $inXxreFolder) {
       throw (
@@ -400,8 +401,60 @@ function Confirm-DcaLocalPdf {
         Write-Host "    Tipo RCW:  '$($typedPdmFile.GetType().FullName)'" -ForegroundColor DarkGray
       }
 
-      $null = $getFileCopy.Invoke($typedPdmFile, $arguments)
-    }
+      try {
+        # Primeira tentativa: utiliza o ID numerico da pasta.
+        $null = $getFileCopy.Invoke(
+          $typedPdmFile,
+          $arguments
+        )
+      }
+      catch {
+        $firstGetFileCopyError =
+        $_.Exception.GetBaseException().Message
+
+        if ($Details) {
+          Write-Warn (
+            "GetFileCopy com FolderID falhou: " +
+            "$firstGetFileCopyError"
+          )
+
+          Write-Info (
+            "Tentando novamente com o caminho da pasta..."
+          )
+        }
+
+        # O terceiro parametro de GetFileCopy aceita tanto o
+        # FolderID quanto o caminho da pasta. Alguns arquivos do
+        # PDM falham com o ID, mas funcionam com o caminho.
+        $vaultFolderPath =
+        [string](
+          Split-Path `
+            -LiteralPath $entryPath `
+            -Parent
+        )
+
+        if ([string]::IsNullOrWhiteSpace($vaultFolderPath)) {
+          throw (
+            "Nao foi possivel determinar a pasta do Vault " +
+            "para '$entryPath'. Erro original: " +
+            $firstGetFileCopyError
+          )
+        }
+
+        $arguments =
+        [object[]]@(
+          [int]0,
+          [object]0,
+          [object]$vaultFolderPath,
+          [int]0,
+          [string]""
+        )
+
+        $null = $getFileCopy.Invoke(
+          $typedPdmFile,
+          $arguments
+        )
+    } }
     finally {
       # Libera so a referencia adicional; $pdmFile ainda e usado no fluxo.
       if ($unknownPointer -ne [System.IntPtr]::Zero) {
@@ -409,8 +462,19 @@ function Confirm-DcaLocalPdf {
       }
     }
 
-    $fileVersion = $arguments[1]
-    $folderId = $arguments[2]
+    $fileVersion =
+    $arguments[1]
+
+    $returnedFolder =
+    $arguments[2]
+
+    if (
+      $null -ne $returnedFolder -and
+      $returnedFolder -is [int]
+    ) {
+      $folderId =
+      [int]$returnedFolder
+    }
 
     if ($Details) {
       Write-Host "  Solicitacao de copia enviada ao PDM." -ForegroundColor Green
@@ -419,10 +483,32 @@ function Confirm-DcaLocalPdf {
     }
   }
   catch {
+    $baseException = $_.Exception.GetBaseException()
+
+    $hresultText =
+    if ($null -ne $baseException) {
+     "0x{0:X8}" -f (
+    [System.BitConverter]::ToUInt32(
+        [System.BitConverter]::GetBytes(
+            [int]$baseException.HResult
+        ),
+        0
+    )
+)
+    }
+    else {
+      "<indisponivel>"
+    }
+
     throw (
-      "Nao foi possivel disponibilizar o PDF no cache local. Arquivo: '$entryPath'. " +
-      "FileVersion: '$fileVersion'. FolderID: '$folderId'. " +
-      "Detalhe: $($_.Exception.GetBaseException().Message)"
+      "Nao foi possivel disponibilizar o documento no cache local. " +
+      "Arquivo: '$entryPath'. " +
+      "Extensao: '$entryExtension'. " +
+      "FileVersion: '$fileVersion'. " +
+      "FolderID: '$folderId'. " +
+      "HRESULT: '$hresultText'. " +
+      "Tipo da excecao: '$($baseException.GetType().FullName)'. " +
+      "Detalhe: $($baseException.Message)"
     )
   }
 
@@ -480,7 +566,7 @@ function Confirm-DcaLocalPdf {
 
     $localInXxre = Test-DcaPathSegment `
       -Path $localCachePath `
-      -Segment "FP - XXRE Dimensional"
+      -Segment "XXRE"
 
     # O caminho do cache normalmente preserva a estrutura do Vault.
     if (-not $localInXxda -and -not $localInXxre) {

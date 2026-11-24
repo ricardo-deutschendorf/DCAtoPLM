@@ -167,13 +167,13 @@ function Select-DcaPdfByCode {
       FolderName = "XXDA"
       DocumentType = "XXDA"
       DisplayName = "XXDA"
-      AllowedExtensions = @(".doc", ".docx")
+      WordOnly = $false
     }
     @{
       FolderName = "XXRE"
       DocumentType = "XXRE"
       DisplayName = "XXRE"
-      AllowedExtensions = @(".doc", ".docx")
+      WordOnly = $false
     }
   )
 
@@ -374,7 +374,9 @@ function Select-DcaPdfByCode {
           PdmState = Get-DcaPdmFileState -Entry $pdfEntry
           TeamcenterItem = $null
           TeamcenterRevision = $null
-        })
+          NameRevision = [string]$parsedName.ClientRevision
+          RevisionWarning = ""
+      })
     }
   }
 
@@ -382,6 +384,17 @@ function Select-DcaPdfByCode {
   foreach ($matchingFile in $matchingFiles) {
     Update-DcaMatchRevisionFromCard -Match $matchingFile
     Update-DcaMatchDescriptionFromCard -Match $matchingFile
+
+    $nameRevision = ([string]$matchingFile.NameRevision).Trim().ToUpperInvariant()
+    $cardRevision = ([string]$matchingFile.ClientRevision).Trim().ToUpperInvariant()
+
+    # Compara sem hifens, para "B-2" e "B2" nao gerarem aviso falso.
+    if ($matchingFile.DocumentType -in @("Processo", "DatasetOnly") -and
+      $nameRevision -and $cardRevision -and
+      ($nameRevision -replace '-', '') -ne ($cardRevision -replace '-', '')) {
+      $matchingFile.RevisionWarning =
+      "revisao do nome ($nameRevision) difere do cartao ($cardRevision); sera usada a do cartao"
+    }
   }
 
   [int]$matchCount = $matchingFiles.Count
@@ -434,6 +447,10 @@ function Select-DcaPdfByCode {
     Write-SearchResultLine ("       Revisao: {0}" -f $revisionDisplay) -Color $textColor
     Write-SearchResultLine ("       Estado:  {0}" -f $stateDisplay) -Color $stateColor
 
+    if (-not [string]::IsNullOrWhiteSpace([string]$match.RevisionWarning)) {
+      Write-SearchResultLine ("       Aviso:   {0}" -f $match.RevisionWarning) -Color Yellow
+    }
+
     if ($Details) {
       Write-SearchResultLine ("       Arquivo: {0}" -f $match.File.Name) -Color DarkGray
       if ($match.DocumentType -ieq "NDT" -and -not [string]::IsNullOrWhiteSpace([string]$match.NdtSheetType)) {
@@ -464,7 +481,7 @@ function Select-DcaPdfByCode {
   while ($true) {
     $selectionText = ([string](Read-Host (
           "Digite numeros, intervalos, T para todos ou T-2,5 para excluir resultados"
-        ))).Trim()
+    ))).Trim()
 
     if (-not $selectionText) {
       Write-Warn "Nenhum numero foi informado."

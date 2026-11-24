@@ -38,12 +38,12 @@ function Select-DcaPdfsByFolder {
     [PSCustomObject]@{
       FolderName = "XXDA"
       DocumentType = "DatasetOnly"
-      DisplayName = "XXDA - somente Dataset"
+      DisplayName = "XXDA"
     }
     [PSCustomObject]@{
       FolderName = "XXRE"
-      DocumentType = "DatasetOnly"
-      DisplayName = "XXRE - somente Dataset"
+      DocumentType = "XXRE"
+      DisplayName = "XXRE"
     }
   )
   $processFolder = "FP - Ficha de Processo (PDF)"
@@ -201,95 +201,95 @@ function Select-DcaPdfsByFolder {
 
   # 12. Receber e validar a selecao (numeros, listas, intervalos ou T)
   $prompt = if ($ListFolderItems) { "Digite o numero da pasta que deseja abrir" }
-else { "Digite o numero da pasta, varios numeros ou T para todas" }
+  else { "Digite o numero da pasta, varios numeros ou T para todas" }
 
-while ($true) {
-  $text = ([string](Read-Host $prompt)).Trim()
-  if ($text -eq "") { Write-Warn "Nenhuma pasta foi selecionada."; continue }
+  while ($true) {
+    $text = ([string](Read-Host $prompt)).Trim()
+    if ($text -eq "") { Write-Warn "Nenhuma pasta foi selecionada."; continue }
 
-  $isAll = $text -ieq "T" -or $text -ieq "TODAS"
-  if ($isAll -and $ListFolderItems) {
-    Write-Warn "No modo de visualizacao de itens, selecione apenas o numero de uma pasta."
-    continue
-  }
-
-  $selected = [System.Collections.Generic.List[int]]::new() # sem duplicados, na ordem lida
-  $valid = $true
-
-  if ($isAll) {
-    1..$folderOptions.Count | ForEach-Object { $selected.Add($_) }
-  }
-  else {
-    foreach ($part in ($text -split ",")) {
-      $part = ([string]$part).Trim()
-
-      if ($part -eq "") {
-        Write-Warn "Selecao invalida. Existem partes vazias na entrada."
-        $valid = $false; break
-      }
-
-      if ($part -match '^(?<Start>\d+)\s*-\s*(?<End>\d+)$') {
-        $a = 0; $b = 0
-        if (-not ([int]::TryParse($Matches["Start"], [ref]$a) -and [int]::TryParse($Matches["End"], [ref]$b)) -or
-          $a -lt 1 -or $b -gt $folderOptions.Count -or $a -gt $b) {
-          Write-Warn "Intervalo invalido: '$part'."
-          $valid = $false; break
-        }
-        $a..$b | ForEach-Object { if (-not $selected.Contains($_)) { $selected.Add($_) } }
-        continue
-      }
-
-      $n = 0
-      if (-not [int]::TryParse($part, [ref]$n) -or $n -lt 1 -or $n -gt $folderOptions.Count) {
-        Write-Warn "Selecao invalida: '$part'. Use numeros entre 1 e $($folderOptions.Count)."
-        $valid = $false; break
-      }
-      if (-not $selected.Contains($n)) { $selected.Add($n) }
-    }
-  }
-
-  if (-not $valid) { continue }
-
-  # 13. Modo navegacao: abre uma unica pasta
-  if ($ListFolderItems) {
-    if ($selected.Count -ne 1) {
-      Write-Warn "No modo de visualizacao de itens, selecione somente uma pasta por vez."
+    $isAll = $text -ieq "T" -or $text -ieq "TODAS"
+    if ($isAll -and $ListFolderItems) {
+      Write-Warn "No modo de visualizacao de itens, selecione apenas o numero de uma pasta."
       continue
     }
-    $n = $selected[0]
-    $selectedFolder = $folderOptions[$n - 1]
-    Write-AnimatedLine ""
-    Write-Success "Pasta selecionada [$n]: \$($selectedFolder.RelativePath)"
 
-    $docs = Select-DcaDocumentsFromFolder -FolderOption $selectedFolder -AllowBack
-    if ($null -eq $docs) { continue } # NULL = voltar para a lista de pastas
-    if (@($docs).Count -eq 0) { Write-Warn "Nenhum documento foi selecionado."; continue }
-    return @($docs)
-  }
+    $selected = [System.Collections.Generic.List[int]]::new() # sem duplicados, na ordem lida
+    $valid = $true
 
-  # 14. Reunir os documentos (o caminho completo evita PDFs duplicados no lote)
-  $documents = [System.Collections.Generic.List[object]]::new()
-  $knownPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($isAll) {
+      1..$folderOptions.Count | ForEach-Object { $selected.Add($_) }
+    }
+    else {
+      foreach ($part in ($text -split ",")) {
+        $part = ([string]$part).Trim()
 
-  Write-AnimatedLine ""
-  foreach ($n in ($selected | Sort-Object)) {
-    $folder = $folderOptions[$n - 1]
-    Write-Success "Pasta selecionada [$n]: \$($folder.RelativePath)"
+        if ($part -eq "") {
+          Write-Warn "Selecao invalida. Existem partes vazias na entrada."
+          $valid = $false; break
+        }
 
-    foreach ($doc in $folder.Documents) {
-      if ($null -eq $doc -or $null -eq $doc.File) {
-        Write-Warn "Documento ignorado: arquivo fisico nao encontrado."
+        if ($part -match '^(?<Start>\d+)\s*-\s*(?<End>\d+)$') {
+          $a = 0; $b = 0
+          if (-not ([int]::TryParse($Matches["Start"], [ref]$a) -and [int]::TryParse($Matches["End"], [ref]$b)) -or
+            $a -lt 1 -or $b -gt $folderOptions.Count -or $a -gt $b) {
+            Write-Warn "Intervalo invalido: '$part'."
+            $valid = $false; break
+          }
+          $a..$b | ForEach-Object { if (-not $selected.Contains($_)) { $selected.Add($_) } }
+          continue
+        }
+
+        $n = 0
+        if (-not [int]::TryParse($part, [ref]$n) -or $n -lt 1 -or $n -gt $folderOptions.Count) {
+          Write-Warn "Selecao invalida: '$part'. Use numeros entre 1 e $($folderOptions.Count)."
+          $valid = $false; break
+        }
+        if (-not $selected.Contains($n)) { $selected.Add($n) }
+      }
+    }
+
+    if (-not $valid) { continue }
+
+    # 13. Modo navegacao: abre uma unica pasta
+    if ($ListFolderItems) {
+      if ($selected.Count -ne 1) {
+        Write-Warn "No modo de visualizacao de itens, selecione somente uma pasta por vez."
         continue
       }
-      $path = [string]$doc.File.FullName
-      if (-not [string]::IsNullOrWhiteSpace($path) -and $knownPaths.Add($path)) { $documents.Add($doc) }
+      $n = $selected[0]
+      $selectedFolder = $folderOptions[$n - 1]
+      Write-AnimatedLine ""
+      Write-Success "Pasta selecionada [$n]: \$($selectedFolder.RelativePath)"
+
+      $docs = Select-DcaDocumentsFromFolder -FolderOption $selectedFolder -AllowBack
+      if ($null -eq $docs) { continue } # NULL = voltar para a lista de pastas
+      if (@($docs).Count -eq 0) { Write-Warn "Nenhum documento foi selecionado."; continue }
+      return @($docs)
     }
+
+    # 14. Reunir os documentos (o caminho completo evita PDFs duplicados no lote)
+    $documents = [System.Collections.Generic.List[object]]::new()
+    $knownPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    Write-AnimatedLine ""
+    foreach ($n in ($selected | Sort-Object)) {
+      $folder = $folderOptions[$n - 1]
+      Write-Success "Pasta selecionada [$n]: \$($folder.RelativePath)"
+
+      foreach ($doc in $folder.Documents) {
+        if ($null -eq $doc -or $null -eq $doc.File) {
+          Write-Warn "Documento ignorado: arquivo fisico nao encontrado."
+          continue
+        }
+        $path = [string]$doc.File.FullName
+        if (-not [string]::IsNullOrWhiteSpace($path) -and $knownPaths.Add($path)) { $documents.Add($doc) }
+      }
+    }
+
+    Write-AnimatedLine ""
+    Write-Host "  Pastas selecionadas:    $($selected.Count)" -ForegroundColor Cyan
+    Write-Host "  Documentos adicionados: $($documents.Count)" -ForegroundColor Cyan
+
+    return $documents.ToArray()
   }
-
-  Write-AnimatedLine ""
-  Write-Host "  Pastas selecionadas:    $($selected.Count)" -ForegroundColor Cyan
-  Write-Host "  Documentos adicionados: $($documents.Count)" -ForegroundColor Cyan
-
-  return $documents.ToArray()
-}
 }

@@ -19,8 +19,8 @@ function Get-DcaAssemblyTypesSafe {
     }
     catch [System.Reflection.ReflectionTypeLoadException] {
         if ($Details) {
-            foreach ($error in @($_.Exception.LoaderExceptions | Where-Object { $null -ne $_ })) {
-                Write-Warn "Falha parcial ao carregar tipo do assembly '$($Assembly.GetName().Name)': $($error.Message)"
+            foreach ($loaderError in @($_.Exception.LoaderExceptions | Where-Object { $null -ne $_ })) {
+                Write-Warn "Falha parcial ao carregar tipo do assembly '$($Assembly.GetName().Name)': $($loaderError.Message)"
             }
         }
 

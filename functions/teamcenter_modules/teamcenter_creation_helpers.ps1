@@ -216,6 +216,75 @@ if ($DocumentType -eq "NormaExterna") {
   }
 }
 
+    # --- 8. XXDA e XXRE: criam novo Item no Teamcenter. ---
+    #
+    # A revisao do cartao/nome e usada como item_revision_id.
+    # Exemplos aceitos:
+    #   REV-005
+    #   005
+    #   A
+    #   A-01
+    #
+    # Nenhuma propriedade de revisao adicional e enviada por
+    # padrao. Caso os tipos possuam propriedades obrigatorias,
+    # elas devem ser acrescentadas em RevisionProperties.
+    if ($DocumentType -in @("XXDA", "XXRE")) {
+        $wordRevision = (
+            [string]$ClientRevision
+        ).Trim().ToUpperInvariant()
+
+        if ([string]::IsNullOrWhiteSpace($wordRevision)) {
+            throw (
+                "A revisao do documento '$DocumentType' ficou vazia."
+            )
+        }
+
+        if ($wordRevision.Length -gt 32) {
+            throw (
+                "A revisao do documento '$DocumentType' possui mais de " +
+                "32 caracteres: '$wordRevision'."
+            )
+        }
+
+        if ($wordRevision -notmatch '^[A-Z0-9._-]+$') {
+            throw (
+                "A revisao do documento '$DocumentType' possui caracteres " +
+                "invalidos: '$wordRevision'. Sao aceitos letras, numeros, " +
+                "ponto, sublinhado e hifen."
+            )
+        }
+
+        if ($Details) {
+            Write-Host (
+                "  Configuracao do documento ${DocumentType}:"
+            ) -ForegroundColor Cyan
+
+            Write-Host (
+                "    Tipo do Item:    '$itemType'"
+            ) -ForegroundColor DarkGray
+
+            Write-Host (
+                "    Tipo da Revisao: '$revisionType'"
+            ) -ForegroundColor DarkGray
+
+            Write-Host (
+                "    Revision ID:     '$wordRevision'"
+            ) -ForegroundColor Cyan
+        }
+
+        return [PSCustomObject]@{
+            Environment          = $TeamcenterEnvironment
+            ItemType             = $itemType
+            RevisionType         = $revisionType
+            ClientProperty       = $clientProperty
+            ClientValue          = $clientValue
+            TeamcenterRevisionId = $wordRevision
+            DocumentRevision     = $wordRevision
+            RevisionProperties   = @{}
+        }
+    }
+
+
 throw "Tipo de documento nao suportado: '$DocumentType'."
 }
 

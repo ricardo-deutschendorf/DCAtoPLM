@@ -27,6 +27,24 @@ function Get-DcaDocumentsFromFolderPath {
   $folderFullName = ([string]$FolderOption.FullName).Trim()
   $documentType = ([string]$FolderOption.DocumentType).Trim()
 
+  # Corrige configuracoes antigas em que XXDA e XXRE eram
+  # classificados como DatasetOnly.
+  if (
+    $documentType -ieq "DatasetOnly" -or
+    [string]::IsNullOrWhiteSpace($documentType)
+  ) {
+    $wordFolderCategory =
+    Get-DcaWordCategoryFromPath `
+      -Path $folderFullName
+
+    if ($wordFolderCategory -ieq "XXDA") {
+      $documentType = "XXDA"
+    }
+    elseif ($wordFolderCategory -ieq "XXRE") {
+      $documentType = "XXRE"
+    }
+  }
+
   if (-not $folderFullName) { throw "FolderOption nao possui um caminho completo valido." }
   if (-not (Test-Path -LiteralPath $folderFullName -PathType Container)) {
     throw "A pasta informada nao foi encontrada: '$folderFullName'."
@@ -36,7 +54,20 @@ function Get-DcaDocumentsFromFolderPath {
   # --- 1. Localizar os arquivos (NDT usa SLDDRW; as demais categorias, PDF) ---
   $searchTimer = [System.Diagnostics.Stopwatch]::StartNew()
 
-  $expectedExtension = if ($documentType -ieq "NDT") { ".slddrw" } else { ".pdf" }
+  $expectedExtensions =
+  if ($documentType -ieq "NDT") {
+    @(".slddrw")
+  }
+  elseif ($documentType -in @("XXDA", "XXRE")) {
+    @(".doc", ".docx")
+  }
+  else {
+    @(".pdf")
+  }
+
+  $expectedExtensionDescription =
+  $expectedExtensions -join ", "
+
   $documentEntries = @()
   $useDiskSearch = $null -eq $Vault
 
@@ -48,7 +79,7 @@ function Get-DcaDocumentsFromFolderPath {
           Where-Object {
           $path = ([string]$_.FullName).Trim()
           $path -and
-          [System.IO.Path]::GetExtension($path) -ieq $expectedExtension -and
+          $expectedExtensions -icontains [System.IO.Path]::GetExtension($path) -and
           [System.IO.Path]::GetDirectoryName($path) -ieq $folderFullName
         } |
           Sort-Object FullName
@@ -58,7 +89,8 @@ function Get-DcaDocumentsFromFolderPath {
         $useDiskSearch = $true
         if ($Details) {
           Write-Info (
-            "O Vault nao retornou arquivos '*$expectedExtension' diretamente em " +
+            "O Vault nao retornou arquivos das extensoes " +
+            "'$expectedExtensionDescription' diretamente em " +
             "'$folderFullName'. A pasta local sera consultada."
           )
         }
@@ -71,20 +103,27 @@ function Get-DcaDocumentsFromFolderPath {
   }
 
   # Disco: sem Recurse, so os arquivos diretamente na pasta, na mesma estrutura da API.
-  if ($useDiskSearch) {
-    $documentEntries = @(
-      Get-ChildItem -LiteralPath $folderFullName -Filter "*$expectedExtension" -File -Force `
-        -ErrorAction SilentlyContinue |
-        ForEach-Object {
-        [PSCustomObject]@{
-          Name = $_.Name
-          BaseName = $_.BaseName.Trim()
-          FullName = $_.FullName
-          FromVault = $false
-        }
+  $documentEntries = @(
+    Get-ChildItem `
+      -LiteralPath $folderFullName `
+      -File `
+      -Force `
+      -ErrorAction SilentlyContinue |
+      Where-Object {
+      $expectedExtensions -icontains ([string]$_.Extension).Trim()
+    } |
+      ForEach-Object {
+      [PSCustomObject]@{
+        Name = [string]$_.Name
+        BaseName = ([string]$_.BaseName).Trim()
+        FullName = [string]$_.FullName
+        Extension = ([string]$_.Extension).Trim()
+        DocumentType = $documentType
+        TypeDisplayName = $FolderOption.DisplayName
+        FromVault = $false
       }
-    )
-  }
+    }
+  )
 
   $searchTimer.Stop()
 
@@ -107,32 +146,52 @@ function Get-DcaDocumentsFromFolderPath {
       continue
     }
 
-    $isWordEntry = (
-      $entryExtension -ieq ".doc" -or
-      $entryExtension -ieq ".docx"
-    )
+    $entryExtension =
+    [System.IO.Path]::GetExtension($fullName)
 
-    $wordCategory = Get-DcaWordCategoryFromPath -Path $entryFullName
+    $isWordEntry =
+    $entryExtension -ieq ".doc" -or
+    $entryExtension -ieq ".docx"
 
-    if (:IsNullOrWhiteSpace($wordCategory)) {
-      if ($Details) {
-        Write-Host (
-          "  Word ignorado por estar fora de XXDA/XXRE: " +
-          "'$entryFullName'."
-        ) -ForegroundColor DarkGray
+    $entryDocumentType =
+    $documentType
+
+    $entryDisplayName =
+    [string]$FolderOption.DisplayName
+
+    if ($isWordEntry) {
+      $wordCategory =
+      Get-DcaWordCategoryFromPath `
+        -Path $fullName
+
+      if ([string]::IsNullOrWhiteSpace($wordCategory)) {
+        if ($Details) {
+          Write-Host (
+            " Word ignorado por estar fora de XXDA/XXRE: " +
+            "'$fullName'."
+          ) -ForegroundColor DarkGray
+        }
+
+        continue
       }
 
-      continue
+      if ($wordCategory -ieq "XXDA") {
+        $entryDocumentType = "XXDA"
+        $entryDisplayName = "XXDA"
+      }
+      elseif ($wordCategory -ieq "XXRE") {
+        $entryDocumentType = "XXRE"
+        $entryDisplayName = "XXRE"
+      }
+      else {
+        continue
+      }
     }
 
-    if ($wordCategory -ieq "XXDA") {
-      $entryDocumentType = "XXDA"
-      $entryDisplayName = "XXDA"
-    }
-    elseif ($wordCategory -ieq "XXRE") {
-      $entryDocumentType = "XXRE"
-      $entryDisplayName = "XXRE"
-    }
+    $parsedName =
+    ConvertFrom-PdfFileName `
+      -BaseName $baseName `
+      -DocumentType $entryDocumentType
 
     $parsedName = ConvertFrom-PdfFileName -BaseName $baseName -DocumentType $documentType
 
@@ -141,8 +200,8 @@ function Get-DcaDocumentsFromFolderPath {
       SourceCode = $parsedName.SourceCode
       ClientRevision = [string]$parsedName.ClientRevision
       DocumentTitle = $parsedName.DocumentTitle
-      DocumentType = $documentType
-      TypeDisplayName = $FolderOption.DisplayName
+      DocumentType = $entryDocumentType
+      TypeDisplayName = $entryDisplayName
       CodeParsed = $parsedName.CodeParsed
       PdmState = Get-DcaPdmFileState -Entry $entry # sem Vault, fica vazio
       FolderImport = $true
@@ -163,7 +222,10 @@ function Get-DcaDocumentsFromFolderPath {
   $folderTotalTimer.Stop()
 
   if ($documents.Count -eq 0 -and $Details) {
-    Write-Info "Nenhum arquivo '*$expectedExtension' foi encontrado diretamente na pasta '$folderFullName'."
+    Write-Info (
+      "Nenhum arquivo das extensoes '$expectedExtensionDescription' " +
+      "foi encontrado diretamente na pasta '$folderFullName'."
+    )
   }
 
   # --- 3. Registrar e acumular os tempos (resumo final com varias pastas) ---

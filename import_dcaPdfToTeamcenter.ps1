@@ -240,7 +240,7 @@ foreach ($functionRelativePath in $functionFiles) {
       Test-Path `
         -LiteralPath $functionFilePath `
         -PathType Leaf
-    )) {
+  )) {
 
     Write-Host (
       "Algo deu errado: arquivo de funcoes nao encontrado:"
@@ -761,7 +761,7 @@ function Invoke-DcaMain {
           Test-Path `
             -LiteralPath $rootPath `
             -PathType Container
-        )) {
+      )) {
 
         throw (
           "A raiz de pesquisa nao foi encontrada: " +
@@ -1112,13 +1112,13 @@ function Invoke-DcaMain {
       # O prefixo pode conter letras ou numeros.
       if (
         $wordBaseName -match
-        '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)(?:\s+(?<Title>.+))?$'
+        '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)(?:\s+-?\s*(?<Title>.+))?$'
       ) {
 
         $parsedWordCode =
         (
           $Matches["Code"].Trim() +
-          " - " +
+          "-" +
           $Matches["Number"].Trim()
         ).ToUpperInvariant()
 
@@ -2299,9 +2299,13 @@ function Invoke-DcaMain {
     $workflowDuration = $null
 
     $createdCode = $null
-    $itemCreated = $pdfImported = $ndtDrawingImported =
-    $datasetAlreadyExists = $pdfImportedThisRun =
-    $workflowStarted = $false
+    $shouldCheckExistingDataset = $false
+    [bool]$itemCreated = $false
+    [bool]$pdfImported = $false
+    [bool]$ndtDrawingImported = $false
+    [bool]$workflowStarted = $false
+    [bool]$datasetAlreadyExists = $false
+    [bool]$pdfImportedThisRun = $false
 
     Write-AnimatedLine ""
 
@@ -2379,6 +2383,21 @@ function Invoke-DcaMain {
       else {
 
         # No modo CreateItem, cria o Item e sua primeira revisao.
+
+        # Antes de criar o Item, garante que o arquivo de origem pode
+        # ser disponibilizado pelo PDM. Isso evita Items incompletos
+        # quando GetFileCopy falhar.
+        $prevalidatedSourceOutputs =
+        @(
+          Confirm-DcaLocalPdf `
+            -Entry $document.SelectedPdf.File
+        )
+
+        $prevalidatedSourcePath =
+        Get-DcaValidFilePathFromOutput `
+          -Outputs $prevalidatedSourceOutputs `
+          -Operation "Pre-validacao do documento no PDM"
+          
         $teamcenterDestination =
         New-DcaTeamcenterItem `
           -SourceCode $document.ItemCode `
@@ -2556,15 +2575,27 @@ function Invoke-DcaMain {
 
       # O Importar GD recebe uma copia local independente do cache
       # do Vault. O arquivo e validado antes da chamada ao importador.
-      $temporaryPdfOutputs = @(
-        Copy-PdfToTemporaryFolder `
-          -SourcePdfPath $localPdfPath `
-          -ItemCode $createdCode
-      )
+      $isWordDocument = $document.DocumentType -in @("XXDA", "XXRE")
+
+      $temporaryPdfOutputs =
+      if ($isWordDocument) {
+        @(
+          Copy-DcaWordToTemporaryFolder `
+            -SourceWordPath $localPdfPath `
+            -ItemCode $createdCode
+        )
+      }
+      else {
+        @(
+          Copy-PdfToTemporaryFolder `
+            -SourcePdfPath $localPdfPath `
+            -ItemCode $createdCode
+        )
+      }
 
       $temporaryPdfPath = Get-DcaValidFilePathFromOutput `
         -Outputs $temporaryPdfOutputs `
-        -Operation "Copy-PdfToTemporaryFolder"
+        -Operation "Copia temporaria do documento"
 
       $temporaryPdfFile = Get-Item -LiteralPath $temporaryPdfPath -ErrorAction Stop
       if ($temporaryPdfFile.Length -le 0) {
@@ -2707,13 +2738,24 @@ function Invoke-DcaMain {
         $pdfImportStartedAt =
         Get-Date
 
+        $isWordDocument = $document.DocumentType -in @("XXDA", "XXRE")
+
         $pdfImportResult =
-        Import-TeamcenterPdf `
-          -Revision $teamcenterRevision `
-          -ItemCode $createdCode `
-          -DatasetName $datasetName `
-          -DatasetRevision $document.ClientRevision `
-          -FilePath $temporaryPdfPath
+        if ($isWordDocument) {
+          Import-DcaWordDocument `
+            -Revision $teamcenterRevision `
+            -DatasetName $datasetName `
+            -DatasetRevision $document.ClientRevision `
+            -FilePath $temporaryPdfPath
+        }
+        else {
+          Import-TeamcenterPdf `
+            -Revision $teamcenterRevision `
+            -ItemCode $createdCode `
+            -DatasetName $datasetName `
+            -DatasetRevision $document.ClientRevision `
+            -FilePath $temporaryPdfPath
+        }
 
         $pdfImportDuration =
         (Get-Date) -
@@ -2734,10 +2776,19 @@ function Invoke-DcaMain {
         $true
 
         $postImportDatasetLookup =
-        Test-DcaTeamcenterDatasetExists `
-          -Revision $teamcenterRevision `
-          -DatasetName $datasetName `
-          -DatasetRevision $document.ClientRevision
+        if ($isWordDocument) {
+          [PSCustomObject]@{
+            Exists = $true
+            Relation = "IMAN_specification"
+            TypeName = "Word"
+          }
+        }
+        else {
+          Test-DcaTeamcenterDatasetExists `
+            -Revision $teamcenterRevision `
+            -DatasetName $datasetName `
+            -DatasetRevision $document.ClientRevision
+        }
 
         if ($null -eq $postImportDatasetLookup) {
 
@@ -3003,10 +3054,10 @@ function Invoke-DcaMain {
             -TeamcenterCode $createdCode `
             -ItemCreated $itemCreated `
             -PdfImported $pdfImported `
-            -NdtDrawingImported $ndtDrawingImported `
+            -NdtDrawingImported ([bool]$ndtDrawingImported) `
             -PdfImportedThisRun $pdfImportedThisRun `
             -DatasetAlreadyExists $datasetAlreadyExists `
-            -WorkflowStarted $workflowStarted `
+            -WorkflowStarted ([bool]$workflowStarted) `
             -Succeeded $true `
             -StartedAt $documentStartedAt `
             -FinishedAt $documentFinishedAt `
@@ -3016,7 +3067,7 @@ function Invoke-DcaMain {
             -PdfImportDuration $pdfImportDuration `
             -WorkflowDuration $workflowDuration `
             -ErrorMessage $null
-        ))
+      ))
     }
 
     # Uma falha neste documento e registrada no lote, mas nao
@@ -3155,10 +3206,10 @@ function Invoke-DcaMain {
             -TeamcenterCode $createdCode `
             -ItemCreated $itemCreated `
             -PdfImported $pdfImported `
-            -NdtDrawingImported $ndtDrawingImported `
-            -PdfImportedThisRun $pdfImportedThisRun `
-            -DatasetAlreadyExists $datasetAlreadyExists `
-            -WorkflowStarted $workflowStarted `
+            -NdtDrawingImported ([bool]$ndtDrawingImported) `
+            -PdfImportedThisRun ([bool]$pdfImportedThisRun) `
+            -DatasetAlreadyExists ([bool]$datasetAlreadyExists) `
+            -WorkflowStarted ([bool]$workflowStarted) `
             -Succeeded $false `
             -StartedAt $documentStartedAt `
             -FinishedAt $documentFinishedAt `
@@ -3168,7 +3219,7 @@ function Invoke-DcaMain {
             -PdfImportDuration $pdfImportDuration `
             -WorkflowDuration $workflowDuration `
             -ErrorMessage $_.Exception.Message
-        ))
+      ))
 
       Write-Failure (
         "$($document.ItemCode): " +
@@ -3320,7 +3371,7 @@ function Invoke-DcaMain {
         }
         else {
           "Item e PDF importados"
-        })
+      })
 
       if ($result.WorkflowStarted) {
         $successMessage += " - workflow solicitado"

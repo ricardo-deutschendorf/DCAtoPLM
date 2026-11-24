@@ -826,4 +826,127 @@ function Show-DcaNdtImportLocation {
         Write-Host ""
         Write-Host ("    Workflow:  {0}" -f $Location.Workflow) -ForegroundColor Cyan
     }
+}# Copia o Word para a pasta temporaria com nome simples (codigo + extensao).
+function Copy-DcaWordToTemporaryFolder {
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SourceWordPath,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ItemCode
+    )
+
+    $sourcePath = $SourceWordPath.Trim()
+    if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "Arquivo Word de origem nao encontrado: '$sourcePath'." }
+
+    $sourceFile = Get-Item -LiteralPath $sourcePath -ErrorAction Stop
+    if ($sourceFile.Extension -notin @(".doc", ".docx")) { throw "O arquivo de origem nao e DOC nem DOCX: '$sourcePath'." }
+    if ($sourceFile.Length -le 0) { throw "O arquivo Word de origem esta vazio." }
+
+    $temporaryFolder = ([string]$env:DCA_TEMP_FOLDER).Trim()
+    if ([string]::IsNullOrWhiteSpace($temporaryFolder)) { throw "DCA_TEMP_FOLDER deve ser configurado no arquivo .env." }
+    $null = New-Item -Path $temporaryFolder -ItemType Directory -Force -ErrorAction Stop
+
+    $safeItemCode = ($ItemCode.Trim() -replace '[\\/:*?"<>|]', '_').Trim().TrimEnd(".", " ")
+    if ([string]::IsNullOrWhiteSpace($safeItemCode)) { throw "O codigo do Item ficou vazio depois da normalizacao do nome do arquivo." }
+
+    $temporaryFullPath = [System.IO.Path]::GetFullPath(
+        (Join-Path $temporaryFolder ($safeItemCode + $sourceFile.Extension.ToLowerInvariant()))
+    )
+
+    try {
+        Remove-Item -LiteralPath $temporaryFullPath -Force -ErrorAction SilentlyContinue
+        Copy-Item -LiteralPath $sourceFile.FullName -Destination $temporaryFullPath -Force -ErrorAction Stop
+    }
+    catch {
+        throw "Nao foi possivel copiar o Word para a pasta temporaria: $($_.Exception.Message)"
+    }
+
+    $temporaryFile = Get-Item -LiteralPath $temporaryFullPath -ErrorAction SilentlyContinue
+    if ($null -eq $temporaryFile) { throw "O Word nao foi criado na pasta temporaria." }
+    if ($temporaryFile.Length -ne $sourceFile.Length) { throw "O tamanho da copia temporaria e diferente do original." }
+
+    return [string]$temporaryFile.FullName
+}
+
+# Importa o Word (DOC/DOCX) como Dataset na revisao, usando ImportarOffice.
+# Tipo, ferramenta e referencia vem do .env, por extensao.
+function Import-DcaWordDocument {
+    param(
+        [Parameter(Mandatory)]$Revision,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DatasetName,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DatasetRevision,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FilePath
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { throw "Arquivo Word nao encontrado em '$FilePath'." }
+    $wordFile = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+    $extension = $wordFile.Extension.ToLowerInvariant()
+    if ($extension -notin @(".doc", ".docx")) { throw "O arquivo nao e DOC nem DOCX: '$FilePath'." }
+    if ($wordFile.Length -le 0) { throw "O arquivo Word esta vazio: '$FilePath'." }
+
+    # --- 1. Configuracao do .env (DOC e DOCX podem usar tipos diferentes) ---
+    $suffix = if ($extension -eq ".docx") { "DOCX" } else { "DOC" }
+    $datasetType = ([string][System.Environment]::GetEnvironmentVariable("DCA_TC_WORD_${suffix}_DATASET_TYPE")).Trim()
+    $toolUsed    = ([string][System.Environment]::GetEnvironmentVariable("DCA_TC_WORD_${suffix}_TOOL")).Trim()
+    $reference   = ([string][System.Environment]::GetEnvironmentVariable("DCA_TC_WORD_${suffix}_REFERENCE")).Trim()
+
+    foreach ($pair in @(
+            @("DCA_TC_WORD_${suffix}_DATASET_TYPE", $datasetType),
+            @("DCA_TC_WORD_${suffix}_TOOL", $toolUsed),
+            @("DCA_TC_WORD_${suffix}_REFERENCE", $reference)
+        )) {
+        if ([string]::IsNullOrWhiteSpace([string]$pair[1])) { throw "$($pair[0]) nao esta configurado no .env." }
+    }
+
+    # --- 2. ImportarGD.Controller.Functions.ImportarOffice (7 parametros) ---
+    $functionsType = [System.AppDomain]::CurrentDomain.GetAssemblies() |
+        ForEach-Object { try { $_.GetTypes() } catch { @() } } |
+        Where-Object { $_.FullName -eq "ImportarGD.Controller.Functions" } | Select-Object -First 1
+    if ($null -eq $functionsType) { throw "O tipo ImportarGD.Controller.Functions nao foi encontrado." }
+
+    $importMethod = $functionsType.GetMethods([System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Static) |
+        Where-Object { $_.Name -eq "ImportarOffice" -and $_.GetParameters().Count -eq 7 } | Select-Object -First 1
+    if ($null -eq $importMethod) { throw "A sobrecarga ImportarOffice com 7 parametros nao foi encontrada." }
+
+    $revisionObject = $Revision.PSObject.BaseObject
+    if ($null -eq $revisionObject) { $revisionObject = $Revision }
+
+    Write-Info "Importando o documento Word..."
+
+    if ($Details) {
+        Write-Host "  Dados enviados ao ImportarOffice (Word):" -ForegroundColor Cyan
+        Write-Host "    Dataset ID:       '$DatasetName'" -ForegroundColor DarkGray
+        Write-Host "    Dataset Revision: '$DatasetRevision'" -ForegroundColor DarkGray
+        Write-Host "    Arquivo:          '$($wordFile.FullName)'" -ForegroundColor DarkGray
+        Write-Host "    Dataset Type:     '$datasetType'" -ForegroundColor DarkGray
+        Write-Host "    ToolUsed:         '$toolUsed'" -ForegroundColor DarkGray
+        Write-Host "    Reference:        '$reference'" -ForegroundColor DarkGray
+    }
+
+    $invokeArguments = [object[]]::new(7)
+    $invokeArguments[0] = [string]$DatasetName
+    $invokeArguments[1] = [string]$DatasetRevision
+    $invokeArguments[2] = [string]$wordFile.FullName
+    $invokeArguments[3] = $revisionObject
+    $invokeArguments[4] = [string]$datasetType
+    $invokeArguments[5] = [string]$toolUsed
+    $invokeArguments[6] = [string]$reference
+
+    try { $importResult = $importMethod.Invoke($null, $invokeArguments) }
+    catch {
+        $root = $_.Exception; while ($null -ne $root.InnerException) { $root = $root.InnerException }
+        throw "Falha no ImportarOffice para '$DatasetName': $($root.Message)"
+    }
+
+    # O ImportarOffice pode mostrar erro em janela e retornar normalmente:
+    # confirma que um Dataset que nao e PDF foi anexado a revisao.
+    $wordDatasets = @(
+        Show-DcaTeamcenterRevisionDatasets -Revision $revisionObject |
+            Where-Object { [string]$_.BusinessType -notmatch '(?i)^PDF$' -and [string]$_.TypeName -notmatch '(?i)\.PDF$' }
+    )
+    if ($wordDatasets.Count -eq 0) { throw "O ImportarOffice nao anexou um Dataset Word para '$DatasetName'." }
+
+    $importResultText = ([string]$importResult).Trim()
+    if ($Details) { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
+    if ($importResultText -notmatch '(?i)^sim\b') { throw "O ImportarOffice nao criou o Dataset de '$DatasetName'. Retorno: '$importResultText'." }
+
+    return $importResultText
 }
