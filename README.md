@@ -30,6 +30,22 @@ mesma execução, seleção múltipla de resultados e importação completa de p
 
 ---
 
+## Navegação
+
+- [Principais funcionalidades](#principais-funcionalidades)
+- [Categorias de documentos](#categorias-de-documentos-suportadas)
+- [Estrutura do repositório](#estrutura-do-repositório)
+- [Requisitos](#requisitos)
+- [Configuração do ambiente](#configuração-do-ambiente)
+- [Execução e parâmetros](#executando-a-aplicação)
+- [Pesquisa e cartões do PDM](#comportamento-da-pesquisa)
+- [Plano, logs e processamento](#plano-de-importação)
+- [Fluxos e regras do Teamcenter](#fluxos-do-teamcenter)
+- [Segurança e validação](#segurança)
+- [Erros comuns, status e limitações](#erros-comuns)
+
+---
+
 ## Principais funcionalidades
 
 - Pesquisa de PDFs pela API do SolidWorks PDM.
@@ -141,13 +157,14 @@ DCAtoPLM/
 ├── import_dcaPdfToTeamcenter.ps1
 ├── functions/
 │   ├── output_functions.ps1
+│   ├── reporting_functions.ps1
 │   ├── pdm_modules/
 │   ├── import_plan_modules/
 │   ├── search_modules/
 │   └── teamcenter_modules/
 ├── start_DCAtoPLM.bat
-├── .env.example
-├── .env
+├── start_details_DCAtoPLM.bat
+├── .example.env
 └── README.md
 ```
 
@@ -161,12 +178,9 @@ DCAtoPLM/
 | `functions/search_modules`                | Pesquisa por código e por pasta, seleção de resultados e remoção de duplicidades                                                                       |
 | `functions/teamcenter_modules`            | Conexão com o Teamcenter, criação de Items, localização de revisões, importação de Datasets e solicitação de workflows                                 |
 | `start_DCAtoPLM.bat`                      | Inicializador recomendado para Windows                                                                                                                 |
-| `.env.example`                            | Modelo seguro de configuração                                                                                                                          |
-| `.env`                                    | Configuração local do ambiente, nunca enviada ao repositório                                                                                           |
-
-> [!NOTE]
-> O arquivo antigo `functions/teamcenter_functions.ps1` não existe mais. Suas
-> responsabilidades foram distribuídas entre os módulos acima.
+| `start_details_DCAtoPLM.bat`              | Inicializador com informações detalhadas                                                                                                               |
+| `.example.env`                            | Modelo seguro de configuração                                                                                                                          |
+| `.env`                                    | Configuração local ignorada pelo Git e nunca enviada ao repositório                                                                                    |
 
 ---
 
@@ -250,7 +264,7 @@ O método recomendado é um arquivo `.env` local.
 Copie:
 
 ```text
-.env.example
+.example.env
 ```
 
 para:
@@ -265,6 +279,10 @@ estação de trabalho e ao ambiente de destino.
 > [!CAUTION]
 > O arquivo `.env` **não deve ser enviado ao repositório**. Ele pode conter
 > credenciais, caminhos internos e endereços de servidores.
+
+Como alternativa, os inicializadores aceitam um `DCAtoPLM.local.bat` ao lado
+deles quando `.env` não existe. Defina nesse arquivo as variáveis de ambiente
+necessárias, incluindo `DCA_ROOT`; mantenha-o local e não o envie ao repositório.
 
 URLs, usuários, senhas, caminhos e nomes de objetos de negócio são específicos de
 cada ambiente. Os valores abaixo são apenas ilustrativos.

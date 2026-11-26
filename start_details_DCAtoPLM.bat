@@ -3,12 +3,10 @@ setlocal
 
 title DCAtoPLM - Details
 
-if exist "%~dp0.env" (
-    for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%~dp0.env") do (
-        if not "%%A"=="" set "%%A=%%B"
+if not exist "%~dp0.env" (
+    if exist "%~dp0DCAtoPLM.local.bat" (
+        call "%~dp0DCAtoPLM.local.bat"
     )
-) else if exist "%~dp0DCAtoPLM.local.bat" (
-    call "%~dp0DCAtoPLM.local.bat"
 )
 
 powershell.exe ^

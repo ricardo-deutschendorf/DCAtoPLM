@@ -50,7 +50,7 @@ param(
 # CONFIGURACAO E ESTADO DA EXECUCAO
 # ============================================================
 #
-# O arquivo .env e carregado no escopo do processo atual.
+# O arquivo .env, quando presente, e carregado no escopo do processo atual.
 # As variaveis ficam disponiveis para o script principal e
 # para todos os arquivos carregados por dot source.
 function Import-DcaEnvironmentFile {
@@ -93,8 +93,17 @@ Join-Path `
   -Path $PSScriptRoot `
   -ChildPath ".env"
 
-Import-DcaEnvironmentFile `
-  -FilePath $environmentFilePath
+if (Test-Path -LiteralPath $environmentFilePath -PathType Leaf) {
+  Import-DcaEnvironmentFile `
+    -FilePath $environmentFilePath
+}
+elseif ([string]::IsNullOrWhiteSpace($SearchRoot)) {
+  throw (
+    "Arquivo de configuracao nao encontrado: '$environmentFilePath'. " +
+    "Configure DCA_ROOT, use -SearchRoot ou defina as variaveis " +
+    "em DCAtoPLM.local.bat."
+  )
+}
 
 $ErrorActionPreference =
 "Stop"

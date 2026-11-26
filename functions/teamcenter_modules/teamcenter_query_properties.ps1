@@ -5,26 +5,6 @@
 # disponiveis em revisoes. Nao cria nem altera objetos no Teamcenter.
 # ============================================================
 
-# Remove o wrapper criado pelo PowerShell, quando presente.
-function Get-DcaModelBaseObject {
-    param($Object)
-
-    if ($null -eq $Object) { return $null }
-    if ($null -ne $Object.PSObject.BaseObject) { return $Object.PSObject.BaseObject }
-    return $Object
-}
-
-# Retorna a excecao interna real.
-function Get-DcaRootException {
-    param([Parameter(Mandatory)]$Exception)
-
-    while ($null -ne $Exception.InnerException) {
-        $Exception = $Exception.InnerException
-    }
-
-    return $Exception
-}
-
 # Converte um valor simples ou enumeravel em texto.
 function ConvertTo-DcaPropertyText {
     param(
@@ -57,7 +37,7 @@ function Get-TeamcenterModelPropertyText {
         [string]$PropertyName
     )
 
-    $ModelObject = Get-DcaModelBaseObject $ModelObject
+    $ModelObject = Get-DcaTeamcenterBaseObject $ModelObject
     $objectType = $ModelObject.GetType()
 
     $getPropertyMethod = $objectType.GetMethods() |
@@ -103,7 +83,7 @@ function Get-TeamcenterModelPropertyText {
     }
     catch {
         if ($Details) {
-            $error = Get-DcaRootException $_.Exception
+            $error = Get-DcaTeamcenterRootException $_.Exception
             Write-Warn "Nao foi possivel ler a propriedade '$PropertyName' do tipo '$($objectType.FullName)': $($error.Message)"
         }
     }
@@ -121,7 +101,7 @@ function Show-DcaTeamcenterRevisionProperties {
         [string]$SearchText
     )
 
-    $Revision = Get-DcaModelBaseObject $Revision
+    $Revision = Get-DcaTeamcenterBaseObject $Revision
     if ($null -eq $Revision) {
         throw "A revisao nao foi fornecida para o diagnostico das propriedades."
     }
@@ -186,7 +166,7 @@ function Show-DcaTeamcenterRevisionProperties {
         }
     }
     catch {
-        $error = Get-DcaRootException $_.Exception
+        $error = Get-DcaTeamcenterRootException $_.Exception
         throw "Nao foi possivel carregar as propriedades da revisao: $($error.Message)"
     }
 

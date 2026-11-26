@@ -1,0 +1,10 @@
+# Local environment configuration
+.env
+.env.local
+DCAtoPLM.local.bat
+updates.txt
+
+# Temporary and generated files
+temp/
+tmp/
+*.log
