@@ -59,7 +59,7 @@ function Get-DcaDocumentsFromFolderPath {
     @(".slddrw")
   }
   elseif ($documentType -in @("XXDA", "XXRE")) {
-    @(".doc", ".docx")
+    @(".doc", ".docx", ".xls", ".xlsx", ".xlsm")
   }
   else {
     @(".pdf")
@@ -102,28 +102,30 @@ function Get-DcaDocumentsFromFolderPath {
     }
   }
 
-  # Disco: sem Recurse, so os arquivos diretamente na pasta, na mesma estrutura da API.
-  $documentEntries = @(
-    Get-ChildItem `
-      -LiteralPath $folderFullName `
-      -File `
-      -Force `
-      -ErrorAction SilentlyContinue |
-      Where-Object {
-      $expectedExtensions -icontains ([string]$_.Extension).Trim()
-    } |
-      ForEach-Object {
-      [PSCustomObject]@{
-        Name = [string]$_.Name
-        BaseName = ([string]$_.BaseName).Trim()
-        FullName = [string]$_.FullName
-        Extension = ([string]$_.Extension).Trim()
-        DocumentType = $documentType
-        TypeDisplayName = $FolderOption.DisplayName
-        FromVault = $false
+  # Disco: so quando nao ha Vault ou o Vault nao retornou arquivos.
+  if ($useDiskSearch) {
+    $documentEntries = @(
+      Get-ChildItem `
+        -LiteralPath $folderFullName `
+        -File `
+        -Force `
+        -ErrorAction SilentlyContinue |
+        Where-Object {
+        $expectedExtensions -icontains ([string]$_.Extension).Trim()
+      } |
+        ForEach-Object {
+        [PSCustomObject]@{
+          Name = [string]$_.Name
+          BaseName = ([string]$_.BaseName).Trim()
+          FullName = [string]$_.FullName
+          Extension = ([string]$_.Extension).Trim()
+          DocumentType = $documentType
+          TypeDisplayName = [string]$FolderOption.DisplayName
+          FromVault = $false
+        }
       }
-    }
-  )
+    )
+  }
 
   $searchTimer.Stop()
 
@@ -138,26 +140,37 @@ function Get-DcaDocumentsFromFolderPath {
   foreach ($entry in $documentEntries) {
     if ($null -eq $entry) { continue }
 
-    $baseName = ([string]$entry.BaseName).Trim()
-    $fullName = ([string]$entry.FullName).Trim()
+    $baseName =
+    ([string]$entry.BaseName).Trim()
 
-    if (-not $baseName -or -not $fullName) {
-      if ($Details) { Write-Warn "Uma entrada de arquivo foi ignorada porque nao possui nome base ou caminho completo." }
+    $fullName =
+    ([string]$entry.FullName).Trim()
+
+    if (
+      [string]::IsNullOrWhiteSpace($baseName) -or
+      [string]::IsNullOrWhiteSpace($fullName)
+    ) {
+      if ($Details) {
+        Write-Warn (
+          "Uma entrada foi ignorada porque nao possui " +
+          "nome base ou caminho completo."
+        )
+      }
+
       continue
     }
 
     $entryExtension =
     [System.IO.Path]::GetExtension($fullName)
 
-    $isWordEntry =
-    $entryExtension -ieq ".doc" -or
-    $entryExtension -ieq ".docx"
-
     $entryDocumentType =
     $documentType
 
     $entryDisplayName =
     [string]$FolderOption.DisplayName
+
+    $isWordEntry =
+    $entryExtension -in @(".doc", ".docx", ".xls", ".xlsx", ".xlsm")
 
     if ($isWordEntry) {
       $wordCategory =
@@ -167,7 +180,7 @@ function Get-DcaDocumentsFromFolderPath {
       if ([string]::IsNullOrWhiteSpace($wordCategory)) {
         if ($Details) {
           Write-Host (
-            " Word ignorado por estar fora de XXDA/XXRE: " +
+            " Arquivo Office ignorado por estar fora de XXDA/XXRE: " +
             "'$fullName'."
           ) -ForegroundColor DarkGray
         }
@@ -192,8 +205,6 @@ function Get-DcaDocumentsFromFolderPath {
     ConvertFrom-PdfFileName `
       -BaseName $baseName `
       -DocumentType $entryDocumentType
-
-    $parsedName = ConvertFrom-PdfFileName -BaseName $baseName -DocumentType $documentType
 
     $document = [PSCustomObject]@{
       File = $entry

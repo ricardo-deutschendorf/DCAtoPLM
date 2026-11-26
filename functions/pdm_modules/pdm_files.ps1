@@ -24,7 +24,7 @@ function Test-DcaExcludedFolderPath {
   $segments = @(([string]$Path) -split '[\\/]' | ForEach-Object { $_.Trim() })
 
   foreach ($name in Get-DcaExcludedFolderNames) {
-    if (@($segments | Where-Object { $_ -ieq $name }).Count -gt 0) { return $true }
+    if (@($segments | Where-Object { $_ -ieq $name -or $_ -like "$name *" -or $_ -like "$name-*" }).Count -gt 0) { return $true }
   }
   return $false
 }
@@ -74,7 +74,9 @@ function Search-DcaVaultPdfEntries {
     $extension = [System.IO.Path]::GetExtension($name)
     $isPdf = $extension -ieq ".pdf"
     $isDrawing = $extension -ieq ".slddrw"
-    $isWord = $extension -ieq ".doc" -or $extension -ieq ".docx"
+    $isWord = $extension -in @(".doc", ".docx")
+    $isExcel = $extension -in @(".xls", ".xlsx", ".xlsm")
+    $isOffice = $isWord -or $isExcel
 
     # SLDDRW so vale dentro de uma pasta chamada Folhas NDT.
     $inNdtFolder = [bool]$fullName -and (
@@ -87,7 +89,7 @@ function Search-DcaVaultPdfEntries {
     )
 
     # Word so vale dentro das pastas exatas XXDA ou XXRE.
-    $wordCategory = if ($isWord) {
+    $wordCategory = if ($isOffice) {
       Get-DcaWordCategoryFromPath -Path $fullName
     }
     else {
@@ -95,7 +97,7 @@ function Search-DcaVaultPdfEntries {
     }
 
     $isAllowedWord = (
-      $isWord -and
+      $isOffice -and
       -not [string]::IsNullOrWhiteSpace($wordCategory)
     )
 
@@ -105,8 +107,8 @@ function Search-DcaVaultPdfEntries {
       $isAllowedWord
     )
 
-    if ($Details -and $isWord) {
-      Write-Host "  Word localizado pelo Vault:" -ForegroundColor Cyan
+    if ($Details -and $isOffice) {
+      Write-Host "  Arquivo Office localizado pelo Vault:" -ForegroundColor Cyan
       Write-Host "    Nome:      '$name'" -ForegroundColor DarkGray
       Write-Host "    Extensao:  '$extension'" -ForegroundColor DarkGray
       Write-Host "    Caminho:   '$fullName'" -ForegroundColor DarkGray
@@ -128,11 +130,11 @@ function Search-DcaVaultPdfEntries {
         $documentType = "NDT"
         $typeDisplayName = "GD5_DCA_NDT"
       }
-      elseif ($isWord -and $wordCategory -ieq "XXDA") {
+      elseif ($isOffice -and $wordCategory -ieq "XXDA") {
         $documentType = "XXDA"
         $typeDisplayName = "XXDA"
       }
-      elseif ($isWord -and $wordCategory -ieq "XXRE") {
+      elseif ($isOffice -and $wordCategory -ieq "XXRE") {
         $documentType = "XXRE"
         $typeDisplayName = "XXRE"
       }
@@ -146,6 +148,7 @@ function Search-DcaVaultPdfEntries {
           TypeDisplayName = $typeDisplayName
           IsNdt = [bool]$isDrawing
           IsWord = [bool]$isWord
+          IsExcel = [bool]$isExcel
           FromVault = $true
       })
     }
@@ -206,10 +209,14 @@ function Get-DcaDiskPdfEntries {
 
     $extension = ([string]$file.Extension).Trim()
     $isPdf = $extension -ieq ".pdf"
-    $isWord = $extension -ieq ".doc" -or $extension -ieq ".docx"
+    $isWord = $extension -in @(".doc", ".docx")
+    $isExcel = $extension -in @(".xls", ".xlsx", ".xlsm")
+    $isOffice = $isWord -or $isExcel
+
+    if ($file.Name -like '~$*') { continue }
 
     $wordCategory =
-    if ($isWord) {
+    if ($isOffice) {
       Get-DcaWordCategoryFromPath -Path $fullName
     }
     else {
@@ -217,7 +224,7 @@ function Get-DcaDiskPdfEntries {
     }
 
     $isAllowedWord = (
-      $isWord -and
+      $isOffice -and
       -not [string]::IsNullOrWhiteSpace($wordCategory)
     )
 
@@ -227,10 +234,10 @@ function Get-DcaDiskPdfEntries {
 
     $typeDisplayName = $null
 
-    if ($isWord -and $wordCategory -ieq "XXDA") {
+    if ($isOffice -and $wordCategory -ieq "XXDA") {
       $typeDisplayName = "XXDA - somente Dataset"
     }
-    elseif ($isWord -and $wordCategory -ieq "XXRE") {
+    elseif ($isOffice -and $wordCategory -ieq "XXRE") {
       $typeDisplayName = "XXRE Dimensional - somente Dataset"
     }
 
@@ -239,10 +246,11 @@ function Get-DcaDiskPdfEntries {
       BaseName = ([string][System.IO.Path]::GetFileNameWithoutExtension($file.Name)).Trim()
       FullName = $fullName
       Extension = $extension
-      DocumentType = if ($isWord) { "DatasetOnly" } else { $null }
+      DocumentType = if ($isOffice) { "DatasetOnly" } else { $null }
       TypeDisplayName = $typeDisplayName
       IsNdt = $false
       IsWord = [bool]$isWord
+      IsExcel = [bool]$isExcel
       FromVault = $false
     }
   }
@@ -258,17 +266,18 @@ function Confirm-DcaLocalPdf {
   # --- 1. Validar a entrada ---
   $entryPath = ([string]$Entry.FullName).Trim()
   if (-not $entryPath) { throw "A entrada do PDF nao possui um caminho completo." }
-  $allowedExtensions = @(".pdf", ".doc", ".docx")
+  $officeExtensions = @(".doc", ".docx", ".xls", ".xlsx", ".xlsm")
+  $allowedExtensions = @(".pdf") + $officeExtensions
   $entryExtension = [System.IO.Path]::GetExtension($entryPath)
 
   if ($entryExtension -notin $allowedExtensions) {
     throw (
       "O arquivo informado nao possui uma extensao permitida. " +
-      "Permitidas: PDF, DOC e DOCX. Arquivo: '$entryPath'."
+      "Permitidas: PDF, Word e Excel. Arquivo: '$entryPath'."
     )
   }
 
-  $isWordEntry = $entryExtension -ieq ".doc" -or $entryExtension -ieq ".docx"
+  $isWordEntry = $entryExtension -in $officeExtensions
 
   if ($isWordEntry) {
     $inXxdaFolder = Test-DcaPathSegment `
@@ -487,14 +496,14 @@ function Confirm-DcaLocalPdf {
 
     $hresultText =
     if ($null -ne $baseException) {
-     "0x{0:X8}" -f (
-    [System.BitConverter]::ToUInt32(
-        [System.BitConverter]::GetBytes(
+      "0x{0:X8}" -f (
+        [System.BitConverter]::ToUInt32(
+          [System.BitConverter]::GetBytes(
             [int]$baseException.HResult
-        ),
-        0
-    )
-)
+          ),
+          0
+        )
+      )
     }
     else {
       "<indisponivel>"
@@ -549,7 +558,7 @@ function Confirm-DcaLocalPdf {
   }
   $localCacheExtension = [System.IO.Path]::GetExtension($localCachePath)
 
-  if ($localCacheExtension -notin @(".pdf", ".doc", ".docx")) {
+  if ($localCacheExtension -notin $allowedExtensions) {
     throw (
       "O arquivo retornado pelo cache do PDM possui uma extensao nao permitida: " +
       "'$localCachePath'."
@@ -557,8 +566,7 @@ function Confirm-DcaLocalPdf {
   }
 
   if (
-    $localCacheExtension -ieq ".doc" -or
-    $localCacheExtension -ieq ".docx"
+    $localCacheExtension -in $officeExtensions
   ) {
     $localInXxda = Test-DcaPathSegment `
       -Path $localCachePath `
