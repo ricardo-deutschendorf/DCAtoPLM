@@ -677,6 +677,13 @@ function Show-DcaDocumentTimes {
   Write-Host ""
 }
 
+function Test-DcaApproverFieldsBlocked {
+  return (
+    $script:TeamcenterEnvironment -eq "Processo" -and
+    ([string]$env:DCA_BLOCK_APPROVER_IN_PROCESS).Trim() -match '^(?i:1|true|sim|yes)$'
+  )
+}
+
 # ============================================================
 # FLUXO PRINCIPAL
 # ============================================================
@@ -2158,6 +2165,13 @@ function Invoke-DcaMain {
       "  " + ("-" * 68)
     ) -ForegroundColor DarkGray
 
+    if (Test-DcaApproverFieldsBlocked) {
+      Write-Warn (
+        "Aprovador e data NAO serao gravados no Teamcenter de Processo " +
+        "(DCA_BLOCK_APPROVER_IN_PROCESS ativo)."
+      )
+    }
+
     foreach ($processDocument in $processDocuments) {
 
       $approverDisplay =
@@ -2214,50 +2228,6 @@ function Invoke-DcaMain {
 
       Write-Host ""
     }
-  }
-
-  # Ambiente de Processo exige "PROCESSO <quantidade>"; Teste aceita "SIM".
-  $isProcessEnvironment = ($script:TeamcenterEnvironment -eq "Processo")
-
-  $requiredAnswer =
-  if ($isProcessEnvironment) {
-    "PROCESSO $($preparedDocuments.Count)"
-  }
-  else {
-    "SIM"
-  }
-
-  $confirmationMessage =
-  if ($processDocuments.Count -gt 0) {
-    "Confira os documentos e os dados de aprovacao acima. " +
-    "Digite $requiredAnswer para continuar ou pressione Enter para abortar"
-  }
-  else {
-    "Confira os documentos acima. " +
-    "Digite $requiredAnswer para continuar ou pressione Enter para abortar"
-  }
-
-  $confirmation =
-  ([string](Read-Host $confirmationMessage)).Trim() -replace '\s+', ' '
-
-  # Processo diferencia maiusculas de minusculas; Teste nao.
-  $confirmed =
-  if ($isProcessEnvironment) {
-    $confirmation -ceq $requiredAnswer
-  }
-  else {
-    $confirmation -ieq $requiredAnswer
-  }
-
-  if (-not $confirmed) {
-
-    Write-AnimatedLine ""
-
-    Write-Warn (
-      "Abortado pelo usuario. Nenhuma alteracao foi realizada."
-    )
-
-    return 0
   }
 
   # ============================================================
@@ -2406,14 +2376,22 @@ function Invoke-DcaMain {
         Get-DcaValidFilePathFromOutput `
           -Outputs $prevalidatedSourceOutputs `
           -Operation "Pre-validacao do documento no PDM"
-          
+
+        $approverToSend = [string]$document.Approver
+        $approvalDateToSend = [string]$document.ApprovalDate
+
+        if (Test-DcaApproverFieldsBlocked) {
+          $approverToSend = ""
+          $approvalDateToSend = ""
+        }
+
         $teamcenterDestination =
         New-DcaTeamcenterItem `
           -SourceCode $document.ItemCode `
           -ItemName $document.ItemName `
           -ClientRevision $document.ClientRevision `
-          -Approver $document.Approver `
-          -ApprovalDate $document.ApprovalDate `
+          -Approver $approverToSend `
+          -ApprovalDate $approvalDateToSend `
           -DocumentType $document.DocumentType
 
         if ($null -eq $teamcenterDestination) {
@@ -2915,17 +2893,6 @@ function Invoke-DcaMain {
       $pdmState =
       ([string]$document.PdmState).Trim()
 
-      if ($document.DocumentType -eq "DatasetOnly") {
-
-        Write-Info (
-          "Documento dimensional: somente o Dataset sera importado. " +
-          "Nenhum workflow sera iniciado."
-        )
-
-        $workflowStarted =
-        $false
-      }
-
       # Quando o Dataset ja existia antes da execucao, o workflow
       # nao e repetido automaticamente. Isso evita iniciar dois
       # processos para o mesmo documento.
@@ -2942,10 +2909,18 @@ function Invoke-DcaMain {
       }
 
       $isApprovedState =
-      $pdmState -in @(
-        "Aprovado",
-        "Verificado"
-      )
+      if ($document.DocumentType -eq "DatasetOnly") {
+        # Para o XXRE Dimensional, somente o estado Aprovado
+        # deve solicitar o workflow de aprovacao.
+        $pdmState -ieq "Aprovado"
+      }
+      else {
+        # Mantem a regra atual dos demais documentos.
+        $pdmState -in @(
+          "Aprovado",
+          "Verificado"
+        )
+      }
 
       $newContentImported =
       (
@@ -2960,11 +2935,9 @@ function Invoke-DcaMain {
       $null
 
       if (
-        $document.DocumentType -ne "DatasetOnly" -and
         $newContentImported -and
         $isApprovedState
       ) {
-
         $workflowTemplate =
         [string]$env:DCA_TC_APPROVED_WORKFLOW
 
@@ -2972,11 +2945,7 @@ function Invoke-DcaMain {
         "aprovacao"
       }
 
-      if ($document.DocumentType -eq "DatasetOnly") {
-
-        # Nenhuma acao adicional e necessaria para DatasetOnly.
-      }
-      elseif ($null -eq $workflowLabel) {
+      if ($null -eq $workflowLabel) {
 
         if (
           [string]::IsNullOrWhiteSpace(

@@ -1,156 +1,80 @@
 # DCAtoPLM
 
+Importa documentos do vault local do SolidWorks PDM para o Siemens Teamcenter.
+
+O projeto pesquisa PDFs e documentos Word/Excel no PDM, interpreta os metadados
+do cartão de dados e do nome do arquivo, prepara o lote e cria ou reutiliza
+objetos no Teamcenter.
+
 > [!WARNING]
-> Criação de Items e revisões, processamento em lote, pesquisa no PDM, pesquisa
-> por pasta, importação de Dataset em revisão existente, preparação do PDF e
-> solicitação de workflow já foram implementados. O comportamento da importação
-> do PDF ainda depende do assembly de integração do Teamcenter instalado e deve
-> ser validado em cada ambiente de destino antes do uso em produção.
-
-Importa documentos PDF de um vault DCA local do SolidWorks PDM para o Siemens
-Teamcenter.
-
-O DCAtoPLM pesquisa o vault de documentação configurado, interpreta os metadados
-do documento a partir do cartão de dados do PDM e do nome do arquivo, cria o Item e
-a revisão correspondentes (ou localiza uma revisão existente, no caso de
-`DatasetOnly`), importa os arquivos como Datasets e, quando aplicável, inicia um
-workflow do Teamcenter conforme o estado atual no PDM. Para NDT, importa o PDF e
-o desenho SLDDRW correspondente.
-
-A aplicação permite pesquisas individuais por código, várias pesquisas em uma
-mesma execução, seleção múltipla de resultados e importação completa de pastas.
-
-> [!IMPORTANT]
-> A integração foi desenvolvida para o **Siemens Teamcenter 2312**.
->
-> Outras versões do Teamcenter podem funcionar, mas a compatibilidade não foi
-> confirmada. Objetos de negócio, propriedades, workflows e assemblies de
-> integração do Teamcenter são específicos de cada ambiente e precisam ser
-> revisados antes do uso.
+> A integração foi desenvolvida para o Teamcenter 2312 e depende do assembly
+> externo `Importar GD.exe`, de tipos de objetos específicos e de configurações
+> próprias de cada ambiente. Valide a integração antes de usar em produção.
 
 ---
 
 ## Navegação
 
-- [Principais funcionalidades](#principais-funcionalidades)
-- [Categorias de documentos](#categorias-de-documentos-suportadas)
-- [Estrutura do repositório](#estrutura-do-repositório)
+- [Funcionalidades](#funcionalidades)
+- [Categorias suportadas](#categorias-suportadas)
+- [Estrutura do projeto](#estrutura-do-projeto)
 - [Requisitos](#requisitos)
-- [Configuração do ambiente](#configuração-do-ambiente)
-- [Execução e parâmetros](#executando-a-aplicação)
-- [Pesquisa e cartões do PDM](#comportamento-da-pesquisa)
-- [Plano, logs e processamento](#plano-de-importação)
-- [Fluxos e regras do Teamcenter](#fluxos-do-teamcenter)
-- [Segurança e validação](#segurança)
-- [Erros comuns, status e limitações](#erros-comuns)
+- [Configuração](#configuração)
+- [Execução](#execução)
+- [Pesquisa no PDM](#pesquisa-no-pdm)
+- [Plano e relatório](#plano-e-relatório)
+- [Fluxos do Teamcenter](#fluxos-do-teamcenter)
+- [Folhas NDT](#folhas-ndt)
+- [Documentos Word e Excel](#documentos-word-e-excel)
+- [Segurança](#segurança)
+- [Limitações e solução de problemas](#limitações-e-solução-de-problemas)
 
 ---
 
-## Principais funcionalidades
+## Funcionalidades
 
-- Pesquisa de PDFs pela API do SolidWorks PDM.
-- Pesquisa local alternativa quando a API do PDM não está disponível.
-- Pesquisa parcial por código, sem necessidade de `*`.
-- Curingas `*` e `?` nas pesquisas por código.
+- Pesquisa pela API do SolidWorks PDM.
+- Pesquisa local alternativa com `-NoVaultApi`.
+- Pesquisa parcial ou com curingas `*` e `?`.
 - Várias pesquisas separadas por vírgula.
-- Pesquisas repetidas são permitidas e processadas na ordem informada.
-- Seleção múltipla de resultados (número, lista, intervalo, `T`, `TODOS` ou `T-2,5` para excluir).
-- Em pesquisas repetidas, o documento escolhido antes aparece em cinza como "escolhido anteriormente".
-- Leitura do aprovador e da data de aprovação no cartão do PDM (Processo e NDT).
-- Log e relatório CSV por execução, com reprocessamento por `-RetryReport`.
-- Pesquisa de pasta por nome completo, com importação direta ou seleção dos
-  documentos da pasta.
-- Prevenção de arquivos duplicados no mesmo lote.
-- Detecção da categoria do documento a partir do caminho de origem.
-- Leitura dos cartões de dados do PDM (revisão e descrição).
-- Extração de código, título e revisão a partir do nome do PDF.
-- Associação do desenho NDT MPI/FPI ao PDF correspondente e importação de ambos.
+- Pesquisa direta ou com seleção por pastas.
+- Seleção múltipla de resultados.
+- Detecção de documentos duplicados no lote.
+- Leitura de revisão, descrição, aprovador e data de aprovação nos cartões PDM.
 - Criação de Items e revisões no Teamcenter.
-- Importação de PDF como Dataset em revisão existente (`DatasetOnly`).
-- Leitura do estado atual do workflow no PDM.
+- Recuperação de destinos existentes com `-RecoverExisting`.
+- Importação de PDFs em revisões novas ou existentes.
+- Importação de Word/Excel em novos Items.
+- Importação de desenho `.SLDDRW` em Folhas NDT.
 - Solicitação de workflow para documentos Aprovados ou Verificados.
-- Documentos Obsoletos no PDM são ignorados e não sobem ao Teamcenter.
-- Plano de importação apresentado antes de qualquer alteração no Teamcenter.
-- Continuação do lote quando um documento individual falha.
-- Resumo final com os resultados do lote.
-- Modo Preview, que não altera o Teamcenter.
-- Modo Details, para diagnóstico.
-- Carregamento modular com validação antecipada de arquivos e funções.
+- Ignorar documentos marcados como Obsoletos no PDM.
+- Fluxo `Preview`, que não altera o Teamcenter.
+- Fluxo `Details`, com informações técnicas adicionais.
+- Processamento individual do lote, permitindo continuar após uma falha.
+- Log e relatório CSV por execução.
+- Reprocessamento de falhas por `-RetryReport`.
 
 ---
 
-## Categorias de documentos suportadas
+## Categorias suportadas
 
-| Categoria de origem                   | Tipo interno   | Finalidade                                          |
-| ------------------------------------- | -------------- | --------------------------------------------------- | --- |
-| `Desenhos Originais`                  | `Original`     | Desenhos originais DCA                              |
-| `FP - Ficha de Processo (PDF)`        | `Processo`     | Documentos de processo DCA                          |
-| `FP - Ficha de Processo / Folhas NDT` | `NDT`          | Folhas de ensaio MPI/FPI                            |     |
-| `Normas Externas`                     | `NormaExterna` | Normas externas DCA                                 |
-| `FP - XXRE Dimensional`               | `DatasetOnly`  | PDFs dimensionais importados em Items já existentes |
+| Categoria no vault | Tipo interno | Comportamento |
+| --- | --- | --- |
+| `Desenhos Originais` | `Original` | Cria Item e revisão; importa o PDF |
+| `FP - Ficha de Processo (PDF)` | `Processo` | Cria Item e revisão; importa o PDF |
+| `Folhas NDT` | `NDT` | Associa PDF e `.SLDDRW`; cria Item e revisão NDT |
+| `Normas Externas` | `NormaExterna` | Cria Item e revisão; importa o PDF |
+| `FP - XXRE Dimensional` | `DatasetOnly` | Importa PDF em Item e revisão existentes |
+| `XXDA` | `XXDA` | Cria Item e revisão; importa Word/Excel |
+| `XXRE` | `XXRE` | Cria Item e revisão; importa Word/Excel |
 
-Cada categoria que cria Item é associada a um tipo de Item e a um tipo de
-revisão do Teamcenter por variáveis de ambiente. Os mapeamentos podem ser
-diferentes nos ambientes de teste e de processo.
-
-### Categoria `FP - XXRE Dimensional` (`DatasetOnly`)
-
-Esta categoria usa um fluxo diferente das demais. O fluxo `DatasetOnly`:
-
-- **não** cria um novo Item;
-- **não** cria uma nova revisão;
-- procura um Item e uma revisão existentes;
-- importa somente o PDF como Dataset;
-- **não** solicita workflow.
-
-O destino (Item e revisão) é validado antes da confirmação do lote. Veja a seção
-[Fluxos do Teamcenter](#fluxos-do-teamcenter).
-
-### Categoria `Folhas NDT` (`NDT`)
-
-As folhas NDT ficam dentro de FP - Ficha de Processo, na subpasta Folhas NDT de cada cliente. O DCAtoPLM usa o desenho .SLDDRW encontrado em Folhas NDT para localizar, na pasta paralela Folhas NDT PDF, o PDF com o mesmo código, tipo de folha (MPI ou FPI) e revisão.
-
-Antes da confirmação do lote, o DCAtoPLM valida se existe um DCA Processo de mesmo código no próprio lote ou já cadastrado no Teamcenter.
-
-Folhas NDT sem Processo correspondente não são importadas e são removidas do lote antes da confirmação da operação.
-
-O fluxo cria o Item e a revisão NDT configurados para o ambiente, importa o PDF como Dataset e, em seguida, importa o desenho .SLDDRW como outro Dataset.
-
-Ao final do lote, o desenho NDT é vinculado à Pasta NDT do Processo correspondente (relação `GD5PastaNDT`). Por isso a ordem de escolha entre NDT e Processo não importa.
-
-A configuração do Teamcenter para o tipo, ferramenta e referência do Dataset de desenho é feita por:
-
-- DCA_TC_NDT_DRAWING_DATASET_TYPE
-- DCA_TC_NDT_DRAWING_TOOL
-- DCA_TC_NDT_DRAWING_REFERENCE
-
-Os três valores são obrigatórios para importar o desenho.
+As categorias são definidas pelo caminho completo do arquivo dentro do vault.
+Tipos e propriedades são configurados por variáveis de ambiente para os ambientes
+`Teste` e `Processo`.
 
 ---
 
-## Estados de workflow suportados
-
-O DCAtoPLM lê o estado atual de cada arquivo no SolidWorks PDM. Os estados abaixo
-podem disparar workflows do Teamcenter:
-
-| Estado no PDM              | Ação no Teamcenter                                          |
-| -------------------------- | ----------------------------------------------------------- |
-| `Aprovado` ou `Verificado` | Inicia o workflow configurado em `DCA_TC_APPROVED_WORKFLOW` |
-| `Obsoleto`                 | Não é enviado ao Teamcenter (aparece na lista de ignorados) |
-| Qualquer outro estado      | Importa os Datasets sem iniciar workflow                    |
-
-O workflow só é solicitado depois que as etapas de criação do Item e importação
-dos Datasets terminam sem exceção. Para NDT, os Datasets são o PDF e o desenho
-SLDDRW. Documentos `DatasetOnly` nunca solicitam workflow.
-
-> [!NOTE]
-> Chamar o assembly de integração sem exceção confirma apenas que o método de
-> workflow foi solicitado. O comportamento final depende do template e dos
-> handlers configurados no Teamcenter.
-
----
-
-## Estrutura do repositório
+## Estrutura do projeto
 
 ```text
 DCAtoPLM/
@@ -158,295 +82,237 @@ DCAtoPLM/
 ├── functions/
 │   ├── output_functions.ps1
 │   ├── reporting_functions.ps1
-│   ├── pdm_modules/
 │   ├── import_plan_modules/
+│   ├── pdm_modules/
 │   ├── search_modules/
 │   └── teamcenter_modules/
 ├── start_DCAtoPLM.bat
 ├── start_details_DCAtoPLM.bat
-├── .example.env
+├── example.env
 └── README.md
 ```
 
-| Arquivo ou pasta                          | Responsabilidade                                                                                                                                       |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `import_dcaPdfToTeamcenter.ps1`           | Script principal: carregamento e validação dos módulos, parâmetros, prompts, orquestração do lote e códigos de saída                                   |
-| `functions/output_functions.ps1`          | Funções de saída no console, incluindo mensagens, destaques e atraso entre linhas                                                                      |
-| `functions/pdm_modules`                   | Acesso ao SolidWorks PDM: autenticação, download de arquivos, estado do workflow e leitura dos cartões de dados                                        |
-| `functions/pdm_modules/pdm_ndt_files.ps1` | Localiza o PDF correspondente ao desenho de uma Folha NDT                                                                                              |
-| `functions/import_plan_modules`           | Interpretação dos documentos, preparação do lote, resolução dos arquivos da Folha NDT (`import_ndt_preparation.ps1`) e montagem do plano de importação |
-| `functions/search_modules`                | Pesquisa por código e por pasta, seleção de resultados e remoção de duplicidades                                                                       |
-| `functions/teamcenter_modules`            | Conexão com o Teamcenter, criação de Items, localização de revisões, importação de Datasets e solicitação de workflows                                 |
-| `start_DCAtoPLM.bat`                      | Inicializador recomendado para Windows                                                                                                                 |
-| `start_details_DCAtoPLM.bat`              | Inicializador com informações detalhadas                                                                                                               |
-| `.example.env`                            | Modelo seguro de configuração                                                                                                                          |
-| `.env`                                    | Configuração local ignorada pelo Git e nunca enviada ao repositório                                                                                    |
+| Arquivo ou pasta | Responsabilidade |
+| --- | --- |
+| `import_dcaPdfToTeamcenter.ps1` | Inicialização, pesquisa, preparação, orquestração e resumo |
+| `functions/output_functions.ps1` | Formatação das mensagens de console |
+| `functions/reporting_functions.ps1` | Log em texto e relatório CSV |
+| `functions/pdm_modules/` | Conexão ao PDM, cartões, arquivos e metadados |
+| `functions/import_plan_modules/` | Preparação do plano, do PDF e dos documentos NDT |
+| `functions/search_modules/` | Pesquisa por código e pasta |
+| `functions/teamcenter_modules/` | Conexão, criação, consulta, Datasets e workflows |
+| `start_DCAtoPLM.bat` | Inicializador recomendado no Windows |
+| `start_details_DCAtoPLM.bat` | Inicializador com `-Details` |
+| `example.env` | Modelo de configuração |
 
 ---
 
 ## Requisitos
 
-O ambiente de execução precisa ter:
-
+- Windows.
 - Windows PowerShell compatível com os scripts.
-- Acesso ao Siemens Teamcenter 2312.
-- Conta do Teamcenter com permissão para criar Items e revisões.
-- Permissão para importar Datasets PDF.
-- Permissão para iniciar os workflows configurados.
-- Acesso ao cliente SolidWorks PDM.
+- Cliente SolidWorks PDM instalado.
 - `Interop.EdmLib.dll`.
-- Acesso ao vault SolidWorks PDM configurado.
-- Assembly de integração do Teamcenter compatível, como `Importar GD.exe`.
-- Acesso ao cache local do PDM ou permissão para baixar arquivos para ele.
+- Vault PDM configurado e acessível.
+- Conta PDM com permissão para localizar e baixar os arquivos.
+- Siemens Teamcenter 2312 ou assembly compatível.
+- Assembly de integração `Importar GD.exe` instalado ou disponível em rede.
+- Conta Teamcenter com permissões para criar Items, revisões e Datasets.
+- Permissão para iniciar os workflows configurados.
 
-Normalmente não são necessários privilégios de administrador.
+Não são necessários privilégios de administrador durante a execução normal.
 
 ---
 
 ## Estrutura esperada do vault
 
-A raiz configurada é informada por `DCA_ROOT` ou `-SearchRoot`.
-
-Exemplo:
-
-```text
-C:\VAULT_ROOT
-```
-
-O script localiza o diretório de documentação abaixo dessa raiz:
+A raiz é configurada por `DCA_ROOT`:
 
 ```text
 C:\VAULT_ROOT\
 └── Documentação\
     ├── Desenhos Originais\
-    │   ├── CLIENTE_A\
-    │   └── CLIENTE_B\
-    │
     ├── FP - Ficha de Processo (PDF)\
-    │   ├── CLIENTE_A\
-    │   ├── CLIENTE_B\
-    │   └── instruções\
-    │
     ├── FP - Ficha de Processo\
-    │   └── CLIENTE_A\
-    │       ├── Folhas NDT\          (desenhos .SLDDRW)
-    │       └── Folhas NDT PDF\      (PDFs correspondentes)
-    │
+    │   └── <cliente>\
+    │       ├── Folhas NDT\
+    │       └── Folhas NDT PDF\
     ├── FP - XXRE Dimensional\
-    │
-    └── Normas Externas\
-        ├── AMS\
-        ├── ASTM\
-        ├── MIL\
-        └── outras normas\
+    ├── Normas Externas\
+    ├── XXDA\
+    └── XXRE\
 ```
 
-As pesquisas de pasta percorrem toda a árvore de documentação, mas somente
-arquivos dentro de uma categoria reconhecida podem ser convertidos em objetos do
-Teamcenter.
-
-A categoria determina o tipo de documento:
-
-```text
-Desenhos Originais            -> Original
-FP - Ficha de Processo (PDF)  -> Processo
-FP - Ficha de Processo / Folhas NDT -> NDT
-Normas Externas               -> NormaExterna
-FP - XXRE Dimensional         -> DatasetOnly
-```
+Nomes e estruturas internas podem variar; revise as funções de classificação e
+as pastas excluídas após migrar o projeto para outro vault.
 
 ---
 
-## Configuração do ambiente
+## Configuração
 
-O método recomendado é um arquivo `.env` local.
+### Arquivo `.env`
 
-Copie:
+O método recomendado é copiar `example.env` para `.env` e ajustar todos os
+valores locais:
 
-```text
-.example.env
+```powershell
+Copy-Item .\example.env .\.env
 ```
 
-para:
+O arquivo `.env` é ignorado pelo Git e não deve ser enviado ao repositório.
+Também pode conter caminhos internos, usuários e senhas.
 
-```text
-.env
-```
+Como alternativa, os arquivos `.bat` podem carregar `DCAtoPLM.local.bat` ao lado
+do inicializador quando `.env` não existir.
 
-Em seguida, substitua todos os valores de exemplo pelos valores adequados à
-estação de trabalho e ao ambiente de destino.
-
-> [!CAUTION]
-> O arquivo `.env` **não deve ser enviado ao repositório**. Ele pode conter
-> credenciais, caminhos internos e endereços de servidores.
-
-Como alternativa, os inicializadores aceitam um `DCAtoPLM.local.bat` ao lado
-deles quando `.env` não existe. Defina nesse arquivo as variáveis de ambiente
-necessárias, incluindo `DCA_ROOT`; mantenha-o local e não o envie ao repositório.
-
-URLs, usuários, senhas, caminhos e nomes de objetos de negócio são específicos de
-cada ambiente. Os valores abaixo são apenas ilustrativos.
-
-### Exemplo de configuração
+### Vault e PDM
 
 ```ini
-# ============================================================
-# Vault DCA e PDM
-# ============================================================
-
-DCA_ROOT=C:\VAULT_ROOT
-DCA_VAULT_NAME=NOME_DO_VAULT
-DCA_PDM_LIB=C:\Caminho\Para\Interop.EdmLib.dll
-DCA_VAULT_CREDENTIAL=C:\Secure\vault-credential.xml
-DCA_TEMP_FOLDER=C:\Temp\DCAtoPLM
-
-# ============================================================
-# Cartões de dados do PDM
-# Nomes das variáveis do cartão que contêm revisão e descrição.
-# Várias variáveis de revisão podem ser separadas por | ou ;
-# ============================================================
-
-DCA_PDM_VAR_ORIGINAL_REVISION=<VARIAVEL_REVISAO_ORIGINAL>
-DCA_PDM_VAR_PROCESS_REVISION=<VARIAVEL_REVISAO_PROCESSO>
-DCA_PDM_VAR_STANDARD_REVISION=<VARIAVEL_REVISAO_NORMA>
-DCA_PDM_VAR_DATASET_REVISION=<VARIAVEL_REVISAO_DATASET>
-
-DCA_PDM_VAR_ORIGINAL_DESCRIPTION=<VARIAVEL_DESCRICAO_ORIGINAL>
-DCA_PDM_VAR_PROCESS_DESCRIPTION=<VARIAVEL_DESCRICAO_PROCESSO>
-DCA_PDM_VAR_STANDARD_DESCRIPTION=<VARIAVEL_DESCRICAO_NORMA>
-
-DCA_PDM_VAR_PROCESS_APPROVER=<VARIAVEL_APROVADOR>
-DCA_PDM_VAR_PROCESS_APPROVAL_DATE=<VARIAVEL_DATA_APROVACAO>
-DCA_PDM_VAR_NDT_APPROVER=<VARIAVEL_APROVADOR>
-DCA_PDM_VAR_NDT_APPROVAL_DATE=<VARIAVEL_DATA_APROVACAO>
-
-DCA_PDM_DISCOVER_CARD_VARIABLES=<VALOR>
-
-# ============================================================
-# Assembly de integração do Teamcenter
-# ============================================================
-
-DCA_IMPORTER_PATH=C:\Caminho\Para\Importar GD.exe
-
-DCA_IMPORTER_SOURCE=<CAMINHO_ORIGEM_IMPORTADOR>
-DCA_IMPORTER_DESTINATION=<CAMINHO_LOCAL_IMPORTADOR>
-DCA_LOG_FOLDER=
-DCA_REPORT_FOLDER=
-
-# ============================================================
-# Ambiente do Teamcenter selecionado
-# Valores válidos: Teste ou Processo
-# ============================================================
-
-DCA_TC_ENV=Teste
-
-# ============================================================
-# Teamcenter - ambiente de teste
-# ============================================================
-
-DCA_TC_TEST_URL=<URL_TEAMCENTER_TESTE>
-DCA_TC_TEST_USER=<USUARIO_TEAMCENTER_TESTE>
-DCA_TC_TEST_PASSWORD=<SENHA_TEAMCENTER_TESTE>
-
-# ============================================================
-# Teamcenter - ambiente de processo (produção)
-# ============================================================
-
-DCA_TC_PROCESS_URL=<URL_TEAMCENTER_PROCESSO>
-DCA_TC_PROCESS_USER=<USUARIO_TEAMCENTER_PROCESSO>
-DCA_TC_PROCESS_PASSWORD=<SENHA_TEAMCENTER_PROCESSO>
-
-# ============================================================
-# Dataset do desenho NDT
-# ============================================================
-
-DCA_TC_NDT_DRAWING_DATASET_TYPE=<TIPO_DATASET_DESENHO>
-DCA_TC_NDT_DRAWING_TOOL=<FERRAMENTA_DATASET>
-DCA_TC_NDT_DRAWING_REFERENCE=<REFERENCIA_NAMED>
-
-# ============================================================
-# Templates de workflow do Teamcenter
-# ============================================================
-
-DCA_TC_APPROVED_WORKFLOW=<TEMPLATE_WORKFLOW_APROVADO>
-
-# ============================================================
-# Objetos de negócio - ambiente de teste
-# ============================================================
-
-DCA_TC_TEST_ORIGINAL_ITEM_TYPE=<TIPO_ITEM_ORIGINAL>
-DCA_TC_TEST_ORIGINAL_REVISION_TYPE=<TIPO_REVISAO_ORIGINAL>
-DCA_TC_TEST_ORIGINAL_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_TEST_ORIGINAL_CLIENT_VALUE=<VALOR_CLIENTE>
-
-DCA_TC_TEST_PROCESS_ITEM_TYPE=<TIPO_ITEM_PROCESSO>
-DCA_TC_TEST_PROCESS_REVISION_TYPE=<TIPO_REVISAO_PROCESSO>
-DCA_TC_TEST_PROCESS_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_TEST_PROCESS_CLIENT_VALUE=<VALOR_CLIENTE>
-
-DCA_TC_TEST_STANDARD_ITEM_TYPE=<TIPO_ITEM_NORMA>
-DCA_TC_TEST_STANDARD_REVISION_TYPE=<TIPO_REVISAO_NORMA>
-DCA_TC_TEST_STANDARD_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_TEST_STANDARD_CLIENT_VALUE=<VALOR_CLIENTE>
-
-DCA_TC_TEST_NDT_ITEM_TYPE=<TIPO_ITEM_NDT>
-DCA_TC_TEST_NDT_REVISION_TYPE=<TIPO_REVISAO_NDT>
-DCA_TC_TEST_NDT_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_TEST_NDT_CLIENT_VALUE=<VALOR_CLIENTE>
-
-# ============================================================
-# Objetos de negócio - ambiente de processo (produção)
-# ============================================================
-
-DCA_TC_PROCESS_ORIGINAL_ITEM_TYPE=<TIPO_ITEM_ORIGINAL>
-DCA_TC_PROCESS_ORIGINAL_REVISION_TYPE=<TIPO_REVISAO_ORIGINAL>
-DCA_TC_PROCESS_ORIGINAL_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_PROCESS_ORIGINAL_CLIENT_VALUE=<VALOR_CLIENTE>
-
-DCA_TC_PROCESS_PROCESS_ITEM_TYPE=<TIPO_ITEM_PROCESSO>
-DCA_TC_PROCESS_PROCESS_REVISION_TYPE=<TIPO_REVISAO_PROCESSO>
-DCA_TC_PROCESS_PROCESS_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_PROCESS_PROCESS_CLIENT_VALUE=<VALOR_CLIENTE>
-
-DCA_TC_PROCESS_STANDARD_ITEM_TYPE=<TIPO_ITEM_NORMA>
-DCA_TC_PROCESS_STANDARD_REVISION_TYPE=<TIPO_REVISAO_NORMA>
-DCA_TC_PROCESS_STANDARD_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_PROCESS_STANDARD_CLIENT_VALUE=<VALOR_CLIENTE>
-
-DCA_TC_PROCESS_NDT_ITEM_TYPE=<TIPO_ITEM_NDT>
-DCA_TC_PROCESS_NDT_REVISION_TYPE=<TIPO_REVISAO_NDT>
-DCA_TC_PROCESS_NDT_CLIENT_PROPERTY=<PROPRIEDADE_CLIENTE>
-DCA_TC_PROCESS_NDT_CLIENT_VALUE=<VALOR_CLIENTE>
+DCA_ROOT=C:\Cofre
+DCA_VAULT_NAME=NomeDoVault
+DCA_PDM_LIB=C:\Caminho\Interop.EdmLib.dll
+DCA_VAULT_CREDENTIAL=
 ```
 
-### Alterações necessárias antes do uso
+`DCA_VAULT_CREDENTIAL` pode apontar para um arquivo de credencial protegido
+criado por `Export-Clixml`. Quando estiver vazio, o script tenta `LoginAuto`.
 
-Antes de usar o projeto em outra empresa, vault, estação ou ambiente Teamcenter,
-revise:
+### Assembly e arquivos temporários
 
-| Configuração                            | Onde configurar                                                                               |
-| --------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Raiz local do vault                     | `DCA_ROOT` ou `-SearchRoot`                                                                   |
-| Nome do vault SolidWorks PDM            | `DCA_VAULT_NAME` ou `-VaultName`                                                              |
-| Biblioteca de interoperabilidade do PDM | `DCA_PDM_LIB` ou `-PdmLibraryPath`                                                            |
-| Arquivo de credencial protegido do PDM  | `DCA_VAULT_CREDENTIAL` ou `-VaultCredentialPath`                                              |
-| Diretório temporário dos PDFs           | `DCA_TEMP_FOLDER`                                                                             |
-| Variáveis dos cartões de dados do PDM   | `DCA_PDM_VAR_*` e `DCA_PDM_DISCOVER_CARD_VARIABLES`                                           |
-| Assembly de integração do Teamcenter    | `DCA_IMPORTER_PATH`                                                                           |
-| Ambiente do Teamcenter                  | `DCA_TC_ENV`                                                                                  |
-| Tipos de Item e revisão NDT             | `DCA_TC_TEST_NDT_*` e `DCA_TC_PROCESS_NDT_*`                                                  |
-| Dataset do desenho NDT                  | `DCA_TC_NDT_DRAWING_DATASET_TYPE`, `DCA_TC_NDT_DRAWING_TOOL` e `DCA_TC_NDT_DRAWING_REFERENCE` |
-| Conexão do Teamcenter de teste          | Variáveis `DCA_TC_TEST_*`                                                                     |
-| Conexão do Teamcenter de processo       | Variáveis `DCA_TC_PROCESS_*`                                                                  |
-| Objetos de negócio                      | Variáveis de Item e revisão de cada ambiente                                                  |
-| Workflow de aprovação                   | `DCA_TC_APPROVED_WORKFLOW`                                                                    |
+```ini
+DCA_IMPORTER_SOURCE=\\servidor\pasta\ImportarGD
+DCA_IMPORTER_DESTINATION=C:\Temp\ImportarGD
+DCA_IMPORTER_PATH=C:\Temp\ImportarGD\Importar GD.exe
+DCA_TEMP_FOLDER=C:\Temp\DCAtoPLM
+```
 
-O código-fonte evita armazenar credenciais de produção ou configurações internas
-da empresa.
+Os PDFs, Word e Excel temporários são gravados em `DCA_TEMP_FOLDER`. O log e o
+relatório da execução ficam nas subpastas `logs` e `reports`.
+
+### Ambientes do Teamcenter
+
+```ini
+DCA_TC_ENV=Teste
+DCA_BLOCK_APPROVER_IN_PROCESS=true
+
+DCA_TC_TEST_URL=http://servidor-teste:8080/tc
+DCA_TC_TEST_USER=usuario_teste
+DCA_TC_TEST_PASSWORD=
+
+DCA_TC_PROCESS_URL=http://servidor-processo:8080/tc
+DCA_TC_PROCESS_USER=usuario_processo
+DCA_TC_PROCESS_PASSWORD=
+```
+
+Ambientes válidos:
+
+- `Teste`
+- `Processo`
+
+No ambiente `Processo`, `DCA_BLOCK_APPROVER_IN_PROCESS=true` impede a gravação
+de aprovador e data de aprovação nesses campos PDM. Deixe a variável vazia ou
+apague-a para permitir a gravação.
+
+### Objetos de negócio
+
+Configure um tipo de Item e um tipo de revisão para cada categoria suportada,
+separadamente para `Teste` e `Processo`.
+
+Exemplo:
+
+```ini
+DCA_TC_TEST_ORIGINAL_ITEM_TYPE=TIPO_ITEM_DESENHO
+DCA_TC_TEST_ORIGINAL_REVISION_TYPE=TIPO_ITEM_DESENHORevision
+
+DCA_TC_TEST_PROCESS_ITEM_TYPE=TIPO_ITEM_PROCESSO
+DCA_TC_TEST_PROCESS_REVISION_TYPE=TIPO_ITEM_PROCESSORevision
+
+DCA_TC_TEST_STANDARD_ITEM_TYPE=TIPO_ITEM_NORMA
+DCA_TC_TEST_STANDARD_REVISION_TYPE=TIPO_ITEM_NORMARevision
+
+DCA_TC_TEST_NDT_ITEM_TYPE=TIPO_ITEM_NDT
+DCA_TC_TEST_NDT_REVISION_TYPE=TIPO_ITEM_NDTRevision
+
+DCA_TC_TEST_XXDA_ITEM_TYPE=TIPO_ITEM_DOCUMENTO
+DCA_TC_TEST_XXDA_REVISION_TYPE=TIPO_ITEM_DOCUMENTORevision
+
+DCA_TC_TEST_XXRE_ITEM_TYPE=TIPO_ITEM_DOCUMENTO
+DCA_TC_TEST_XXRE_REVISION_TYPE=TIPO_ITEM_DOCUMENTORevision
+```
+
+Repita a configuração no bloco `DCA_TC_PROCESS_*` para o ambiente de Processo.
+Cada ambiente também pode configurar propriedades e valores de cliente.
+
+Variáveis compartilhadas adicionais:
+
+```ini
+DCA_TC_STANDARD_INITIAL_REVISION=001
+DCA_TC_DATASET_COMPANY=Empresa
+DCA_TC_INTEGER_PROPERTIES=propriedade1;propriedade2
+DCA_TC_APPROVED_WORKFLOW=NOME_DO_TEMPLATE
+```
+
+`DCA_TC_INTEGER_PROPERTIES` aceita nomes separados por ponto e vírgula, vírgula
+ou barra vertical. Use vazio ou `none` quando nenhuma propriedade for inteira.
+
+### Variáveis dos cartões PDM
+
+```ini
+DCA_PDM_VAR_PROCESS_REVISION=Revision
+DCA_PDM_VAR_PROCESS_DESCRIPTION=Descricao|Descricao2
+DCA_PDM_VAR_PROCESS_APPROVER=Aprovador
+DCA_PDM_VAR_PROCESS_APPROVAL_DATE=DataAprovacao
+
+DCA_PDM_VAR_DATASET_REVISION=Revision
+DCA_PDM_VAR_ORIGINAL_REVISION=Revision
+DCA_PDM_VAR_ORIGINAL_DESCRIPTION=Descricao
+DCA_PDM_VAR_STANDARD_REVISION=Revision|RevisaoDoc
+DCA_PDM_VAR_STANDARD_DESCRIPTION=Descricao
+DCA_PDM_VAR_NDT_APPROVER=Aprovador
+DCA_PDM_VAR_NDT_APPROVAL_DATE=DataAprovacao
+DCA_PDM_VAR_XXDA_REVISION=Revision
+DCA_PDM_VAR_XXRE_REVISION=Revision
+DCA_PDM_DISCOVER_CARD_VARIABLES=true
+```
+
+Vários nomes podem ser separados por `|` ou `;`. O script testa os nomes na
+ordem configurada. O valor encontrado no cartão tem prioridade sobre o valor
+extraído do nome do arquivo.
+
+### Datasets
+
+```ini
+DCA_TC_NDT_DRAWING_DATASET_TYPE=TIPO_DATASET
+DCA_TC_NDT_DRAWING_TOOL=Ferramenta
+DCA_TC_NDT_DRAWING_REFERENCE=REFERENCIA
+
+DCA_TC_WORD_DOC_DATASET_TYPE=MSWord
+DCA_TC_WORD_DOC_TOOL=MSWord
+DCA_TC_WORD_DOC_REFERENCE=word
+DCA_TC_WORD_DOCX_DATASET_TYPE=MSWordX
+DCA_TC_WORD_DOCX_TOOL=MSWord
+DCA_TC_WORD_DOCX_REFERENCE=word
+
+DCA_TC_EXCEL_XLS_DATASET_TYPE=MSExcel
+DCA_TC_EXCEL_XLS_TOOL=Excel
+DCA_TC_EXCEL_XLS_REFERENCE=excel
+DCA_TC_EXCEL_XLSX_DATASET_TYPE=MSExcelX
+DCA_TC_EXCEL_XLSX_TOOL=Excel
+DCA_TC_EXCEL_XLSX_REFERENCE=excel
+```
+
+### Pastas excluídas
+
+```ini
+DCA_EXCLUDED_FOLDERS=PastaExcluida1|PastaExcluida2
+```
+
+Os nomes configurados são usados para ignorar documentos cujos caminhos
+correspondam às pastas excluídas.
 
 ---
 
-## Executando a aplicação
+## Execução
 
 ### Inicializador recomendado
 
@@ -454,91 +320,84 @@ da empresa.
 start_DCAtoPLM.bat
 ```
 
-O inicializador executa o fluxo PowerShell usando a configuração local.
+### Modo Details
 
-### Execução direta pelo PowerShell
+```text
+start_details_DCAtoPLM.bat
+```
+
+### Execução direta
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -File .\import_dcaPdfToTeamcenter.ps1
 ```
 
-### Modo Preview
+### Preview
 
 ```powershell
-.\import_dcaPdfToTeamcenter.ps1 `
-  -SourceCode "AMS 22" `
-  -Preview
+.\import_dcaPdfToTeamcenter.ps1 -SourceCode "AMS 2248" -Preview
 ```
 
-O modo Preview realiza pesquisa, seleção, extração de metadados e apresentação do
-plano e do resumo do lote, mas **não**:
+Preview pesquisa e prepara o plano, mas não:
 
 - conecta ao Teamcenter;
-- cria Items;
-- cria revisões;
+- cria ou altera Items e revisões;
 - copia arquivos para o diretório de importação;
-- importa PDFs;
-- inicia workflows.
+- importa Datasets;
+- solicita workflows.
 
-### Modo Details
+### Details
 
 ```powershell
 .\import_dcaPdfToTeamcenter.ps1 `
-  -SourceCode "AMS 22" `
+  -SourceCode "AMS 2248" `
   -Preview `
   -Details `
   -OutputDelayMilliseconds 0
 ```
 
-`-Details` exibe informações adicionais de caminhos, de cada documento e de
-diagnóstico. No plano de importação, também apresenta servidor, caminhos,
-propriedades e templates.
+### Reprocessar falhas
+
+```powershell
+.\import_dcaPdfToTeamcenter.ps1 `
+  -RetryReport "C:\Temp\DCAtoPLM\reports\DCAtoPLM_EXECUCAO.csv"
+```
+
+`-RetryReport` não pode ser usado com `-Preview` ou `-SourceCode`.
 
 ---
 
 ## Parâmetros
 
-| Parâmetro                  | Tipo   | Padrão                 | Descrição                                                                                                |
-| -------------------------- | ------ | ---------------------- | -------------------------------------------------------------------------------------------------------- | --- |
-| `-SearchRoot`              | string | `DCA_ROOT`             | Raiz do vault DCA configurado                                                                            |
-| `-SourceCode`              | string | Vazio                  | Códigos, padrões ou pesquisas de pasta separados por vírgula                                             |
-| `-ItemName`                | string | Vazio                  | Nome inicial opcional do Item no Teamcenter                                                              |
-| `-VaultName`               | string | `DCA_VAULT_NAME`       | Nome do vault SolidWorks PDM                                                                             |
-| `-PdmLibraryPath`          | string | `DCA_PDM_LIB`          | Caminho do `Interop.EdmLib.dll`                                                                          |
-| `-VaultCredentialPath`     | string | `DCA_VAULT_CREDENTIAL` | Arquivo de credencial protegido                                                                          |
-| `-OutputDelayMilliseconds` | int    | `10`                   | Atraso entre linhas de saída                                                                             |
-| `-NoVaultApi`              | switch | Desativado             | Pesquisa somente arquivos disponíveis localmente                                                         |
-| `-Details`                 | switch | Desativado             | Exibe informações detalhadas de pesquisa e diagnóstico                                                   |
-| `-Preview`                 | switch | Desativado             | Prepara o lote sem alterar o Teamcenter                                                                  |
-| `-RecoverExisting`         | switch | Desativado             | Quando o Item já existir, tenta localizar a revisão esperada e importar o PDF sem criar novamente o Item |
-| `-RetryReport`             | string | Vazio                  | Reprocessa as falhas registradas em um relatório CSV anterior                                            |     |
+| Parâmetro | Padrão | Descrição |
+| --- | --- | --- |
+| `-SearchRoot` | `DCA_ROOT` | Raiz local do vault |
+| `-SourceCode` | vazio | Pesquisa por código ou pasta |
+| `-ItemName` | vazio | Nome inicial opcional do Item |
+| `-VaultName` | `DCA_VAULT_NAME` | Nome do vault PDM |
+| `-PdmLibraryPath` | `DCA_PDM_LIB` | Caminho da biblioteca PDM |
+| `-VaultCredentialPath` | `DCA_VAULT_CREDENTIAL` | Credencial protegida do PDM |
+| `-OutputDelayMilliseconds` | `10` | Atraso entre linhas de saída |
+| `-NoVaultApi` | desativado | Pesquisa apenas arquivos locais disponíveis |
+| `-Details` | desativado | Exibe caminhos e diagnósticos adicionais |
+| `-Preview` | desativado | Não altera o Teamcenter |
+| `-RecoverExisting` | desativado | Tenta reutilizar Item e revisão existentes |
+| `-RetryReport` | vazio | Reprocessa falhas de um CSV anterior |
 
 ---
 
-## Comportamento da pesquisa
+## Pesquisa no PDM
 
 ### Pesquisa por código
 
-A pesquisa por código é **parcial por padrão**. Ao digitar:
+Uma pesquisa parcial não exige curingas:
 
 ```text
 AMS 22
 ```
 
-podem ser retornados:
-
-```text
-AMS 2241
-AMS 2242
-AMS 2248
-AMS 2261
-AMS 2262
-```
-
-Não é necessário incluir `*` em pesquisas parciais comuns.
-
-Os curingas continuam suportados, **somente em pesquisas por código**:
+Curingas são suportados em pesquisas por código:
 
 ```text
 AMS 22*
@@ -546,53 +405,40 @@ AMS 22*
 BR50??A-00
 ```
 
-| Curinga | Significado             |
-| ------- | ----------------------- |
-| `*`     | Zero ou mais caracteres |
-| `?`     | Exatamente um caractere |
+| Curinga | Significado |
+| --- | --- |
+| `*` | Zero ou mais caracteres |
+| `?` | Exatamente um caractere |
 
-#### Várias pesquisas
-
-Separe as pesquisas por vírgula:
+Pesquisas separadas por vírgula são processadas na ordem:
 
 ```text
 1000359,1000359-2,AMS 2248
 ```
 
-Cada valor é pesquisado de forma independente e na mesma ordem em que foi informado.
+Pesquisas repetidas são permitidas. O documento já escolhido aparece marcado como
+`escolhido anteriormente`.
 
-Pesquisas repetidas são permitidas. Isso permite selecionar documentos diferentes para o mesmo código em pesquisas sucessivas.
+### Seleção de resultados
 
-#### Seleção de resultados
+| Entrada | Resultado |
+| --- | --- |
+| `2` | Seleciona o resultado 2 |
+| `1,2,4` | Seleciona vários resultados |
+| `1-3` | Seleciona um intervalo |
+| `T` ou `TODOS` | Seleciona todos |
+| `T-2,5` | Seleciona todos, exceto 2 e 5 |
 
-Quando a pesquisa retorna mais de um PDF, a seleção aceita:
-
-| Entrada | Efeito                                         |
-| ------- | ---------------------------------------------- |
-| `2`     | Seleciona um resultado individual              |
-| `1,2,4` | Seleciona vários números separados por vírgula |
-| `1-3`   | Seleciona um intervalo                         |
-| `T`     | Seleciona todos os resultados exibidos         |
-| `TODOS` | Seleciona todos os resultados exibidos         |
-| `T-2,5` | Seleciona todos, exceto os números informados  |
-
-Quando a pesquisa retorna um único resultado, ele é selecionado
-automaticamente. Cada PDF selecionado vira uma entrada independente do lote.
-
-Em pesquisas repetidas do mesmo código, o documento escolhido antes aparece em cinza, com a marca "escolhido anteriormente". `T` e `T-x` não o selecionam de novo, e digitar o número dele só gera um aviso.
+Um único resultado é selecionado automaticamente.
 
 ### Pesquisa por pasta
 
-A pesquisa por pasta exige o **nome completo** da pasta. Ela é feita em toda a
-árvore de documentação e possui dois modos:
+A pesquisa por pasta exige o nome completo.
 
-| Entrada          | Modo              | Comportamento                          |
-| ---------------- | ----------------- | -------------------------------------- |
-| `\NomeCompleto`  | Importação direta | Importa os documentos válidos da pasta |
-| `\\NomeCompleto` | Seleção           | Abre a seleção dos documentos da pasta |
-
-As barras normais também são aceitas: `/NomeCompleto` equivale a
-`\NomeCompleto`, e `//NomeCompleto` equivale a `\\NomeCompleto`.
+| Entrada | Comportamento |
+| --- | --- |
+| `\NomeCompleto` ou `/NomeCompleto` | Importa diretamente os documentos válidos |
+| `\\NomeCompleto` ou `//NomeCompleto` | Abre uma seleção dos documentos |
 
 Exemplos:
 
@@ -603,114 +449,52 @@ Exemplos:
 //MIL
 ```
 
-> [!IMPORTANT]
-> Pesquisas por pasta **não** aceitam curingas nem pesquisas parciais. Os
-> caracteres `*`, `?`, a sequência `..` e caracteres inválidos em nomes de pasta
-> são bloqueados.
-
-Somente os documentos diretamente pertencentes à pasta selecionada são considerados para montagem do lote.
-
-Categorias especiais, como Folhas NDT, podem utilizar arquivos auxiliares adicionais durante a preparação da importação.
+O nome não aceita curingas, `..` ou caracteres inválidos em nomes de pasta.
+Somente arquivos suportados dentro da categoria reconhecida são preparados.
 
 ---
 
-## Cartões de dados do PDM
+## Plano e relatório
 
-O DCAtoPLM lê variáveis dos cartões de dados do SolidWorks PDM para obter revisão
-e descrição. Os nomes das variáveis são configurados no `.env`.
+Antes da confirmação do lote, o script apresenta:
 
-### Variáveis de revisão
-
-| Variável                        | Uso                                     |
-| ------------------------------- | --------------------------------------- |
-| `DCA_PDM_VAR_ORIGINAL_REVISION` | Revisão de Desenhos Originais           |
-| `DCA_PDM_VAR_PROCESS_REVISION`  | Revisão de documentos de Processo e NDT |
-| `DCA_PDM_VAR_STANDARD_REVISION` | Revisão de Normas Externas              |
-| `DCA_PDM_VAR_DATASET_REVISION`  | Revisão de destino para `DatasetOnly`   |
-
-### Variáveis de descrição
-
-| Variável                           | Uso                                       |
-| ---------------------------------- | ----------------------------------------- |
-| `DCA_PDM_VAR_ORIGINAL_DESCRIPTION` | Descrição de Desenhos Originais           |
-| `DCA_PDM_VAR_PROCESS_DESCRIPTION`  | Descrição de documentos de Processo e NDT |
-| `DCA_PDM_VAR_STANDARD_DESCRIPTION` | Descrição de Normas Externas              |
-
-### Aprovador e data de aprovação
-
-| Variável                            | Uso                                                              |
-| ----------------------------------- | ---------------------------------------------------------------- |
-| `DCA_PDM_VAR_PROCESS_APPROVER`      | Aprovador do Processo (gravado em `gd5AprovadorPDM`)             |
-| `DCA_PDM_VAR_PROCESS_APPROVAL_DATE` | Data de aprovação do Processo (gravada em `gd5AprovadorPDMData`) |
-| `DCA_PDM_VAR_NDT_APPROVER`          | Aprovador da Folha NDT, lido do cartão do `.SLDDRW`              |
-| `DCA_PDM_VAR_NDT_APPROVAL_DATE`     | Data de aprovação da Folha NDT, lida do cartão do `.SLDDRW`      |
-
-Os valores vêm do cartão do PDM, nunca do PDF. A data só é lida quando o campo está marcado no cartão.
-
-### Descoberta de variáveis
-
-`DCA_PDM_DISCOVER_CARD_VARIABLES` controla a descoberta das variáveis disponíveis
-no cartão, útil para identificar os nomes corretos ao configurar um novo vault.
-
-### Regras de leitura
-
-- Várias variáveis de revisão podem ser informadas em uma mesma configuração,
-  separadas por `|` ou `;`.
-- Os valores encontrados no cartão têm **prioridade** sobre os valores extraídos
-  do nome do PDF.
-- A descrição de **Desenhos Originais** passa por uma normalização antes de ser
-  usada.
-
----
-
-## Plano de importação
-
-Antes de qualquer alteração no Teamcenter, o plano de importação é apresentado
-para conferência. Ele informa:
-
-- ambiente;
-- quantidade de documentos;
-- tipos do Item e da revisão;
-- propriedades adicionais;
+- ambiente selecionado;
+- documentos encontrados;
+- categoria e tipo;
 - revisão prevista;
-- estado do PDM;
+- estado no PDM;
 - workflow previsto;
-- erros de configuração.
+- configurações ausentes;
+- destinos existentes, quando aplicável.
 
-No modo `-Details`, o plano também apresenta servidor, caminhos, propriedades e
-templates.
+No ambiente `Processo`, a execução do lote exige confirmar digitando `SIM`.
 
----
+### Logs
 
-## Saída, logs e relatórios
+Cada execução inicia um log em:
 
-Sem `-Details`, o console mostra só o essencial. Caminhos, propriedades e retornos técnicos aparecem com `-Details`.
+```text
+DCA_TEMP_FOLDER\logs\DCAtoPLM_<EXECUCAO>.log
+```
 
-Cada execução grava um log e um relatório CSV em `DCA_LOG_FOLDER` e `DCA_REPORT_FOLDER`. Se vazios, usa as pastas `logs` e `reports` do projeto. O relatório pode ser reprocessado com `-RetryReport`. Revise os arquivos antes de compartilhar, pois contêm códigos, caminhos e usuários.
+O relatório é criado em:
 
-## Processamento do lote
+```text
+DCA_TEMP_FOLDER\reports\DCAtoPLM_<EXECUCAO>.csv
+```
 
-Cada documento preparado é processado de forma independente. O fluxo depende do
-tipo do documento.
+O relatório pode ser usado por `-RetryReport`. Os arquivos podem conter códigos,
+caminhos, usuários e configurações internas; revise antes de compartilhar.
 
-### Resultados individuais
+### Tratamento de erros
 
-| Resultado                                  | Significado                                                                    |
-| ------------------------------------------ | ------------------------------------------------------------------------------ |
-| Item e PDF importados                      | Item criado e PDF importado como Dataset; workflow solicitado quando aplicável |
-| Item criado, mas PDF não importado         | O Item existe no Teamcenter sem o PDF e exige revisão manual                   |
-| Item não criado                            | O Item não foi criado e o PDF não foi processado                               |
-| Dataset importado em revisão existente     | Fluxo `DatasetOnly` concluído                                                  |
-| Dataset não importado em revisão existente | Fluxo `DatasetOnly` falhou                                                     |
+Documentos individuais são processados separadamente. Uma falha não impede a
+continuação dos demais documentos, exceto em falhas anteriores ao processamento
+do lote, como função ausente ou falha estrutural.
 
-Uma falha individual **não interrompe** os próximos documentos do lote.
-
-Falhas anteriores ao processamento do lote (por exemplo, arquivo ou função
-ausente, ou falha na conexão) podem interromper toda a execução.
-
-Documentos Obsoletos no PDM são listados como ignorados antes do resumo do lote e não são enviados.
-
-O resumo final apresenta o total de entradas concluídas e com falha. Para cada Folha NDT, mostra onde foi importada e se aparece na Pasta NDT do Processo.
+Documentos Obsoletos são removidos do lote e registrados como ignorados.
+Arquivos da pasta excluída configurada em `DCA_EXCLUDED_FOLDERS` também são
+ignorados.
 
 ---
 
@@ -718,316 +502,151 @@ O resumo final apresenta o total de entradas concluídas e com falha. Para cada 
 
 ### Criação de Item
 
-Aplicável a:
+Aplicável a `Original`, `Processo`, `NormaExterna`, `XXDA` e `XXRE`.
 
-- `Original`
-- `Processo`
-- `NDT`
-- `NormaExterna`
+1. Validar a configuração do tipo.
+2. Criar o Item.
+3. Criar ou localizar a revisão.
+4. Preparar o arquivo.
+5. Importar o Dataset.
+6. Solicitar workflow, quando aplicável.
 
-Etapas principais:
+Se o código já existir no fluxo normal, o Item não é criado automaticamente e o
+documento é registrado como falha.
 
-1. Criar o Item.
-2. Obter ou localizar a revisão.
-3. Preparar o PDF.
-4. Importar o Dataset.
-5. Solicitar workflow quando aplicável.
-6. Registrar o resultado.
+### `DatasetOnly`
 
-## Fluxo NDT
+Aplicável a `FP - XXRE Dimensional`.
 
-Aplicável a:
+1. Localizar o Item existente.
+2. Localizar a revisão esperada.
+3. Validar o destino.
+4. Importar somente o PDF.
 
-- `NDT`
+Não cria Item nem revisão e não solicita workflow.
 
-Etapas principais:
+### `RecoverExisting`
 
-1. Validar a existência de um DCA Processo de mesmo código (no lote ou no Teamcenter).
-2. Localizar o PDF correspondente da Folha NDT.
-3. Ler aprovador e data de aprovação do cartão do .SLDDRW.
-4. Criar o Item e a revisão NDT.
-5. Importar o PDF como Dataset.
-6. Importar o desenho .SLDDRW como Dataset.
-7. Solicitar workflow quando aplicável.
-8. Ao final do lote, vincular o desenho à Pasta NDT do Processo correspondente.
+Com `-RecoverExisting`, o script tenta localizar um Item e uma revisão existentes
+antes de preparar o arquivo.
 
-### Dataset em revisão existente
+O fluxo é usado para recuperar uma importação anterior ou reutilizar o destino
+no Teamcenter sem criar novamente o Item.
 
-Aplicável a:
+### Workflows
 
-- `DatasetOnly`
+Após importar os Datasets sem exceção, o workflow é solicitado conforme o estado
+PDM:
 
-Etapas principais:
+| Estado PDM | Comportamento |
+| --- | --- |
+| `Aprovado` | Solicita `DCA_TC_APPROVED_WORKFLOW` |
+| `Verificado` | Solicita `DCA_TC_APPROVED_WORKFLOW` |
+| `Obsoleto` | Ignorado; não é enviado ao Teamcenter |
+| Outro estado | Importa sem solicitar workflow |
 
-1. Procurar o Item existente.
-2. Procurar a revisão esperada.
-3. Validar o destino antes da confirmação.
-4. Preparar o PDF.
-5. Importar somente o Dataset.
-
-Neste fluxo, o DCAtoPLM **não** cria Item, **não** cria revisão e **não**
-solicita workflow. Se o destino não for validado, o documento falha e o código de
-saída reflete essa falha.
+Documentos `DatasetOnly`, XXDA e XXRE seguem as regras específicas do lote e da
+categoria.
 
 ---
 
-## Ambiente de Processo
+## Folhas NDT
 
-Quando o ambiente selecionado é `Processo`, a aplicação apresenta um aviso
-destacado.
+Os desenhos ficam em uma pasta chamada `Folhas NDT`. Os PDFs correspondentes
+ficam em `Folhas NDT PDF`.
 
-Existe uma **confirmação geral** do lote, feita digitando `SIM`. Não existe uma
-segunda confirmação exclusiva para o ambiente de Processo.
+O nome do desenho identifica:
 
----
+- código;
+- tipo da folha: `MPI` ou `FPI`;
+- revisão.
 
-## Preparação do PDF
+O script:
 
-O PDF original **nunca é alterado**. A importação usa uma cópia temporária criada
-em `DCA_TEMP_FOLDER`.
+1. Associa o desenho ao PDF correspondente.
+2. Lê aprovador e data de aprovação do cartão do desenho.
+3. Valida um Processo DCA com o mesmo código no lote ou no Teamcenter.
+4. Cria o Item e a revisão NDT.
+5. Importa o PDF como Dataset.
+6. Importa o desenho `.SLDDRW` como outro Dataset.
+7. Solicita workflow, quando aplicável.
+8. Vincula o desenho à Pasta NDT do Processo correspondente.
 
-Antes de chamar o método de importação do Teamcenter, o script:
+A associação usa:
 
-1. Confirma que o PDF está disponível no cache local do PDM, baixando-o quando
-   necessário.
-2. Substitui caracteres inválidos do código antes de criar o nome temporário.
-3. Copia o PDF para `DCA_TEMP_FOLDER`.
-4. Valida a cópia temporária quanto a:
-   - existência;
-   - extensão;
-   - tamanho;
-   - comparação com o arquivo original;
-   - acesso de leitura.
-5. Passa o caminho do PDF e a revisão do Teamcenter ao assembly de integração.
+- `DCA_TC_NDT_DRAWING_DATASET_TYPE`;
+- `DCA_TC_NDT_DRAWING_TOOL`;
+- `DCA_TC_NDT_DRAWING_REFERENCE`.
 
-A integração espera atualmente um método compatível com:
-
-```text
-ImportarPDF(
-    DatasetId,
-    DatasetRev,
-    pathArquivo,
-    ItemRevision,
-    Sobrepor
-)
-```
-
-O comportamento exato depende do assembly `Importar GD.exe` instalado.
-
-> [!CAUTION]
-> Os requisitos de `DatasetId` e `DatasetRev` devem ser confirmados no assembly de
-> integração usado pelo ambiente Teamcenter de destino. Um valor incompatível
-> pode fazer o Item ser criado sem que o PDF seja anexado.
+Uma Folha NDT sem Processo correspondente é removida antes da confirmação do
+lote.
 
 ---
 
-## Workflows do Teamcenter
+## Documentos Word e Excel
 
-Após a importação bem-sucedida dos Datasets (PDF e, para NDT, desenho), o
-DCAtoPLM pode chamar:
+XXDA e XXRE aceitam:
 
-```text
-Start_Workflow(
-    Workflow_Template,
-    Revisions
-)
-```
+- `.doc`
+- `.docx`
+- `.xls`
+- `.xlsx`
+- `.xlsm`
 
-O workflow escolhido depende do estado no PDM:
+Esses documentos usam os tipos de Item e revisão específicos configurados em
+`DCA_TC_TEST_XXDA_*`, `DCA_TC_TEST_XXRE_*`,
+`DCA_TC_PROCESS_XXDA_*` e `DCA_TC_PROCESS_XXRE_*`.
 
-```text
-Aprovado ou Verificado -> DCA_TC_APPROVED_WORKFLOW
-Obsoleto -> não é enviado ao Teamcenter
-```
+A revisão é obtida do cartão PDM ou solicitada ao usuário. Revisões válidas
+devem ter até 32 caracteres e conter apenas letras, números, ponto, sublinhado
+ou hífen.
 
-Documentos em estados como:
+O Dataset usa a configuração correspondente ao formato:
 
-```text
-Em verificação
-```
-
-são importados sem workflow automático.
-
-O template precisa existir no Teamcenter e suportar o tipo de revisão submetida.
+- Word `.doc`;
+- Word `.docx`;
+- Excel `.xls`;
+- Excel `.xlsx`;
+- Excel `.xlsm`.
 
 ---
 
-## Regras específicas por tipo de documento
+## Preparação dos arquivos
 
-### Desenho Original DCA
+O arquivo original não é alterado.
 
-Categoria de origem:
+Antes da importação:
 
-```text
-Desenhos Originais
-```
+1. Confirma o arquivo no PDM ou baixa o arquivo para o cache local.
+2. Cria uma cópia em `DCA_TEMP_FOLDER`.
+3. Substitui caracteres inválidos em nomes de Windows.
+4. Para PDFs, valida existência, extensão, tamanho e assinatura `%PDF-`.
+5. Para Word/Excel, valida existência, extensão e tamanho.
+6. Entrega o caminho temporário ao assembly de integração.
 
-Exemplos de revisão:
-
-```text
-B
-BA
-```
-
-A configuração atual valida o tamanho da revisão do Teamcenter. Se o modelo do
-Teamcenter de destino aceitar revisões maiores, ajuste a validação em
-`Get-DcaTypeConfiguration`.
-
-### Processo DCA
-
-Categoria de origem:
-
-```text
-FP - Ficha de Processo (PDF)
-```
-
-Formato esperado da revisão:
-
-```text
-A4
-BA4
-AA4
---4
-03033
---0
-```
-
-O último caractere representa a revisão interna. Nas revisões compostas de 3 a 5
-caracteres, os dois primeiros caracteres representam a revisão de cliente/desenho
-e o `item_revision_id` conserva a revisão completa da FP.
-
-Por exemplo, `BA4` é interpretado como:
-
-```text
-Revisão completa: BA4
-Revisão cliente:  BA
-Revisão interna:  4
-```
-
-Para `03033`, o valor completo fica em `item_revision_id`; os campos existentes
-do Teamcenter são preenchidos como:
-
-```text
-gd5revcliente (cliente/desenho): 03
-gd5revinterna:                    3
-item_revision_id:                03033
-```
-
-Para `--0`, a interpretação é:
-
-```text
-gd5revcliente (cliente/desenho): --
-gd5revinterna:                    0
-item_revision_id:                --0
-```
-
-Texto entre colchetes só é aceito como revisão quando corresponde ao formato
-válido. Por exemplo, `1000359-2[BA4].pdf` é válido, enquanto
-`1000359-2[TESTE].pdf` não é aceito automaticamente como revisão.
-
-### Norma Externa DCA
-
-Categoria de origem:
-
-```text
-Normas Externas
-```
-
-Normas externas usam a revisão:
-
-```text
-000
-```
-
-O analisador reconhece vários formatos de código técnico, incluindo:
-
-```text
-AMS 2248
-AMS 2759-3
-AMS 2440C
-AMS-STD-2175
-MIL-PRF-85582
-ASTM-A123
-```
-
-Quando possível, o texto após o código é interpretado como título. Por exemplo,
-`AMS 2248 CHEMICAL CHECK ANALYSIS LIMITS.pdf` resulta em:
-
-```text
-Código: AMS 2248
-Nome:   CHEMICAL CHECK ANALYSIS LIMITS
-```
-
-### Dimensional (`DatasetOnly`)
-
-Categoria de origem:
-
-```text
-FP - XXRE Dimensional
-```
-
-Importa somente o PDF como Dataset em um Item e uma revisão **já existentes**. A
-revisão esperada pode ser obtida da variável `DCA_PDM_VAR_DATASET_REVISION`.
-
----
-
-## Itens duplicados
-
-Nos fluxos de criação de Item, um código já existente no Teamcenter não recebe um novo identificador automaticamente.
-
-Quando a operação exige criação de Item e o código já existe, a ocorrência é registrada como falha individual e o processamento continua para os demais documentos do lote.
-
-Quando a operação estiver configurada para reutilizar um Item existente (RecoverExisting), o DCAtoPLM procura a revisão esperada e realiza a importação do Dataset na revisão localizada.
-
-O processamento em lote não é interrompido por documentos individuais com duplicidade.
-
----
-
-## Arquivos temporários
-
-Os arquivos temporários de importação são armazenados em `DCA_TEMP_FOLDER`.
-Exemplo:
-
-```text
-C:\Temp\DCAtoPLM
-```
-
-O nome do PDF temporário é baseado no código do Item do Teamcenter. Caracteres
-inválidos em nomes de arquivo do Windows são substituídos antes da criação do
-caminho temporário.
-
-Os arquivos temporários ainda **não** são removidos automaticamente.
+Os arquivos temporários não são removidos automaticamente.
 
 ---
 
 ## Autenticação no PDM
 
-Quando um arquivo de credencial é configurado, o script o lê com
-`Import-Clixml`. Para criar um arquivo de credencial protegido:
+Para criar um arquivo de credencial protegido:
 
 ```powershell
 Get-Credential |
   Export-Clixml -Path "C:\Secure\vault-credential.xml"
 ```
 
-A credencial criptografada normalmente fica vinculada ao usuário e ao computador
-Windows que a criou.
+Informe o caminho em `DCA_VAULT_CREDENTIAL`.
 
-Sem arquivo de credencial, a aplicação tenta `LoginAuto`, que exige uma sessão
-ativa do SolidWorks PDM para o usuário atual do Windows.
+A credencial fica normalmente vinculada ao usuário e ao computador que a criou.
+Sem credencial, o script tenta `LoginAuto` usando a sessão atual do Windows.
 
 ---
 
 ## Ambientes do Teamcenter
 
-Dois ambientes são suportados:
-
-```text
-Teste
-Processo
-```
-
-Selecione o ambiente em:
+Selecione o ambiente em `.env`:
 
 ```ini
 DCA_TC_ENV=Teste
@@ -1039,72 +658,63 @@ ou:
 DCA_TC_ENV=Processo
 ```
 
-Veja [Ambiente de Processo](#ambiente-de-processo) para o comportamento de
-confirmação.
+No ambiente `Processo`, o script exige confirmação geral digitando `SIM`.
+
+Revise:
+
+- URLs e contas;
+- tipos de Item e revisão;
+- propriedades obrigatórias;
+- tipos de Dataset;
+- workflows;
+- assembly de integração;
+- permissões.
 
 ---
 
 ## Procedimento recomendado para produção
 
-Antes de executar uma importação em produção:
-
-1. Atualize o `.env` com a configuração aprovada.
-2. Confirme o ambiente Teamcenter selecionado.
-3. Confirme que a conta do PDM consegue ler e baixar os PDFs selecionados.
-4. Confirme que a conta do Teamcenter consegue criar os tipos de Item necessários.
-5. Confirme que a conta do Teamcenter consegue criar relações de Dataset.
-6. Confirme que os templates de workflow existem.
-7. Execute a mesma pesquisa com `-Preview`.
-8. Revise tipos de documento, revisões, estados e códigos extraídos no plano.
-9. Comece com um único documento de teste controlado.
-10. Inspecione o Item, a revisão, o Dataset do PDF e o workflow criados.
-11. Execute lotes maiores somente depois que o teste controlado for bem-sucedido.
+1. Copie `example.env` para `.env`.
+2. Ajuste o vault, o PDM e os assemblys.
+3. Confirme os tipos de Item e revisão.
+4. Confirme os tipos e referências de Dataset.
+5. Execute o mesmo lote com `-Preview`.
+6. Revise o plano e as revisões extraídas.
+7. Execute um documento controlado.
+8. Confirme o Item, a revisão, o Dataset e o workflow no Teamcenter.
+9. Execute lotes maiores somente após o teste.
 
 ---
 
 ## Segurança
 
-- Nunca envie o `.env` ao repositório.
-- Nunca envie senhas ou tokens de acesso.
-- Nunca envie arquivos de credencial protegidos.
-- Nunca publique URLs internas do Teamcenter.
-- Nunca publique nomes internos de objetos de negócio sem autorização.
-- Mantenha os assemblies de integração do Teamcenter fora do repositório.
-- Use contas com o mínimo de permissões necessárias.
-- Revise logs antes de compartilhá-los, pois podem conter caminhos internos,
-  códigos de Items, nomes de servidores e usuários.
-
----
-
-## Carregamento e validação de módulos
-
-Os módulos em `functions` são carregados por _dot source_. Antes da execução:
-
-1. Cada arquivo é validado antes de ser carregado.
-2. As funções obrigatórias são verificadas **antes da pesquisa**.
-3. Um arquivo ou função ausente interrompe a execução antes de qualquer alteração
-   externa.
+- Nunca envie `.env`, senhas ou credenciais ao repositório.
+- Não publique URLs internas do Teamcenter.
+- Não publique nomes internos de objetos de negócio sem autorização.
+- Mantenha assemblies fora do repositório.
+- Use contas com o menor conjunto necessário de permissões.
+- Revise logs e relatórios antes de compartilhá-los.
+- Execute mudanças de produção somente em ambiente autorizado.
 
 ---
 
 ## Códigos de saída
 
-| Código | Situação                                |
-| ------ | --------------------------------------- |
-| `0`    | Lote concluído com sucesso              |
-| `0`    | Preview concluído                       |
-| `0`    | Operação cancelada antes das alterações |
-| `1`    | Falha no fluxo principal                |
-| `1`    | Função obrigatória ausente              |
-| `1`    | Documento com falha                     |
-| `1`    | Destino `DatasetOnly` não validado      |
+| Código | Situação |
+| --- | --- |
+| `0` | Lote concluído com sucesso |
+| `0` | Preview concluído |
+| `0` | Operação cancelada antes das alterações |
+| `1` | Falha no fluxo principal |
+| `1` | Função ou arquivo obrigatório ausente |
+| `1` | Um ou mais documentos falharam |
+| `1` | Destino `DatasetOnly` ou `RecoverExisting` não validado |
 
 ---
 
-## Validação de sintaxe do PowerShell
+## Validação de sintaxe
 
-Valide o script principal e todos os arquivos `.ps1` de `functions`,
-recursivamente, sem executar a aplicação:
+Valida os scripts sem executar a aplicação:
 
 ```powershell
 $files = @(
@@ -1113,7 +723,6 @@ $files = @(
 )
 
 foreach ($file in $files) {
-
   $tokens = $null
   $errors = $null
 
@@ -1124,15 +733,10 @@ foreach ($file in $files) {
   ) | Out-Null
 
   if ($errors.Count -gt 0) {
-
-    Write-Host "Erros de sintaxe em: $($file.FullName)" -ForegroundColor Red
-
+    Write-Host "Erros em: $($file.FullName)" -ForegroundColor Red
     $errors | ForEach-Object {
-      Write-Host (
-        "Linha $($_.Extent.StartLineNumber): " + $_.Message
-      ) -ForegroundColor Red
+      Write-Host "Linha $($_.Extent.StartLineNumber): $($_.Message)"
     }
-
     exit 1
   }
 }
@@ -1140,148 +744,89 @@ foreach ($file in $files) {
 Write-Host "Sintaxe do PowerShell OK" -ForegroundColor Green
 ```
 
-A validação de sintaxe **não** detecta problemas de execução, como:
-
-- nomes inválidos de objetos de negócio do Teamcenter;
-- variáveis de ambiente ausentes;
-- APIs do PDM indisponíveis;
-- métodos incompatíveis no assembly de integração;
-- templates de workflow inválidos;
-- convenções inválidas de nome de PDF;
-- erros de reflexão dentro do executável de integração do Teamcenter.
+Essa validação não confirma métodos de assembly, objetos no Teamcenter,
+templates de workflow ou disponibilidade do PDM.
 
 ---
 
-## Erros comuns
+## Solução de problemas
 
 ### Item já existe
 
-```text
-O item já existe no Teamcenter.
-```
+Verifique se o código foi importado anteriormente. No fluxo normal, uma
+duplicidade não cria um novo Item. Use `-RecoverExisting` quando a intenção é
+reutilizar o destino existente.
 
-O código já está registrado. A aplicação não cria outro código automaticamente.
+### PDF não disponível
 
-### Formato de revisão inválido
+Confirme:
 
-```text
-A revisão não segue o padrão do Processo DCA.
-```
+- autenticação no PDM;
+- caminho do vault;
+- permissões de leitura;
+- cache local;
+- extensão `.pdf`;
+- acesso ao arquivo.
 
-Verifique o texto entre colchetes no nome do PDF e o valor do cartão de dados do
-PDM.
+### Dataset não anexado
 
-### PDF não disponível localmente
+Revise o assembly de integração, `DCA_IMPORTER_PATH`, o método `ImportarPDF`,
+`DatasetId`, `DatasetRev`, o caminho temporário e as permissões de Dataset.
 
-```text
-PDF não encontrado no disco.
-```
+O sucesso da chamada ao assembly não garante por si só que o PDF foi anexado.
+Confirme o resultado no Teamcenter.
 
-Confirme a autenticação no PDM e o acesso ao cache local.
+### Destino de Dataset não encontrado
 
-### Item criado, mas PDF não importado
-
-```text
-Item criado, mas PDF não importado.
-```
-
-Revise:
-
-- a assinatura do método `ImportarPDF`;
-- `DatasetId`;
-- `DatasetRev`;
-- o caminho do PDF temporário;
-- a revisão retornada pelo Teamcenter;
-- a compatibilidade do assembly de integração;
-- as permissões de criação de Dataset.
-
-### Destino `DatasetOnly` não encontrado
-
-O Item ou a revisão esperada não existe no Teamcenter. Confirme o código do Item,
-a revisão informada no cartão (`DCA_PDM_VAR_DATASET_REVISION`) e o ambiente
+Confira o código do Item, a revisão no cartão PDM ou no nome do arquivo,
+`DCA_PDM_VAR_DATASET_REVISION`, `DCA_TC_DATASET_COMPANY` e o ambiente
 selecionado.
 
 ### Workflow não iniciado
 
-Verifique:
+Confira:
 
-- o estado no PDM;
+- estado PDM;
 - `DCA_TC_APPROVED_WORKFLOW`;
-- o nome do template de workflow;
-- a compatibilidade com o tipo de revisão submetida;
-- as permissões de workflow no Teamcenter.
+- existência do template;
+- compatibilidade com o tipo de revisão;
+- permissões no Teamcenter.
 
----
+### Folha NDT ignorada
 
-## Status atual
+Confirme:
 
-### Implementado
-
-- [x] Pesquisa pela API do PDM.
-- [x] Pesquisa local alternativa.
-- [x] Pesquisa parcial por código.
-- [x] Seleção múltipla.
-- [x] Pesquisa exata por pasta.
-- [x] Importação completa de pasta.
-- [x] Leitura dos cartões do PDM.
-- [x] Criação de Items.
-- [x] Importação `DatasetOnly`.
-- [x] Workflows.
-- [x] Preview.
-- [x] Modo Details.
-- [x] Preparação do PDF.
-- [x] Plano de importação.
-- [x] Tratamento individual de erros.
-- [x] Resumo final.
-- [x] Carregamento modular.
-- [x] Validação das funções.
-- [x] Importação de Folhas NDT.
-- [x] Associação automática entre PDF e desenho NDT.
-- [x] Importação automática de desenho SLDDRW.
-- [x] Validação de Processo correspondente para Folhas NDT.
-- [x] Vinculação automática à Pasta NDT do Processo.
-- [x] Ignora documentos Obsoletos.
-- [x] Leitura de aprovador e data no cartão do PDM (Processo e NDT).
-- [x] Marcação dos itens escolhidos anteriormente em pesquisas repetidas.
-- [x] Log e relatório CSV por execução, com `-RetryReport`.
-
-### Pendente de validação ou melhoria
-
-- [ ] Confirmar a criação da relação do Dataset em todos os tipos.
-- [ ] Confirmar a conclusão dos workflows no ambiente de Processo.
-- [ ] Adicionar recuperação de Items criados sem PDF.
-- [ ] Adicionar limpeza automática dos arquivos temporários.
-- [ ] Ampliar os testes de interpretação dos nomes e revisões.
+- a existência de `Folhas NDT`;
+- o tipo `MPI` ou `FPI`;
+- o PDF correspondente em `Folhas NDT PDF`;
+- a revisão;
+- o Processo DCA correspondente;
+- os tipos e propriedades NDT.
 
 ---
 
 ## Limitações
 
-- O projeto é específico do modelo de documentos DCA atual.
-- Nomes de objetos e propriedades do Teamcenter são específicos de cada ambiente.
-- A integração depende de um `Importar GD.exe` compatível.
-- A integração com o PDM depende do cliente SolidWorks PDM instalado.
-- Importações de pasta exigem categorias de documento reconhecíveis.
-- Documentos Original e Processo exigem revisões válidas.
-- Arquivos com convenções de nome não suportadas podem exigir correção manual ou
-  ser ignorados em importações de pasta.
-- Uma chamada de reflexão bem-sucedida não prova, por si só, que o Dataset ou o
-  workflow foram concluídos, a menos que haja verificação explícita.
-- A recuperação de Items criados sem PDF ainda não é automatizada.
-- O vínculo do desenho NDT à Pasta NDT depende de o Processo existir no momento da importação. Um NDT importado antes de o Processo ser criado, em outra execução, não é vinculado depois.
+- O projeto depende da estrutura e das convenções atuais do vault DCA.
+- Objetos, propriedades e workflows são específicos de cada ambiente.
+- A integração do PDF depende do assembly instalado.
+- A conclusão real de um workflow depende do template e dos handlers.
+- Arquivos temporários não são removidos automaticamente.
+- Uma integração bem-sucedida deve ser confirmada por inspeção no Teamcenter.
+- Uma Folha NDT importada antes de seu Processo pode não ser vinculada
+  posteriormente em outra execução.
 
 ---
 
 ## Aviso
 
-Este repositório contém um exemplo de integração específico de ambiente. Antes de
-usar o projeto em outra organização:
+Este repositório contém integração específica de ambiente. Antes de usar em outra
+empresa ou estação:
 
 - substitua todos os valores de exemplo;
-- revise os requisitos de segurança;
-- valide o mapeamento dos objetos de negócio;
+- revise segurança e credenciais;
+- configure corretamente PDM e vault;
+- valide os objetos de negócio;
 - valide os templates de workflow;
 - valide o assembly de integração;
-- execute testes controlados em um ambiente que não seja de produção.
-
-Use o projeto somente em ambientes autorizados e com credenciais aprovadas.
+- execute testes controlados fora de produção.

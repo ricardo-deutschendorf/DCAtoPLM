@@ -218,7 +218,7 @@ function Select-DcaPdfByCode {
     Write-Info "Consultando o vault..."
     try {
       $apiEntries = @(Search-DcaVaultPdfEntries -Vault $vault -SearchText $searchPattern)
-      Write-Info "Resultados retornados pelo Vault: $($apiEntries.Count)"
+        Write-Info "Resultados retornados pelo Vault: $($apiEntries.Count)"
 
       if ($apiEntries.Count -eq 0) {
         Write-Warn "A API do PDM nao retornou resultados. A pesquisa sera repetida nos arquivos locais."
@@ -446,6 +446,14 @@ function Select-DcaPdfByCode {
     Write-SearchResultLine ("       Tipo:    {0}" -f $match.TypeDisplayName) -Color $textColor
     Write-SearchResultLine ("       Revisao: {0}" -f $revisionDisplay) -Color $textColor
     Write-SearchResultLine ("       Estado:  {0}" -f $stateDisplay) -Color $stateColor
+
+    # Pasta do item, relativa a raiz do DCA.
+    $itemFolder = [string](Split-Path -Path ([string]$match.File.FullName) -Parent)
+    $rootPrefix = $FolderPath.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    if ($itemFolder.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $itemFolder = $itemFolder.Substring($rootPrefix.Length)
+    }
+    Write-SearchResultLine ("       Pasta:   {0}" -f $itemFolder) -Color $textColor
 
     if (-not [string]::IsNullOrWhiteSpace([string]$match.RevisionWarning)) {
       Write-SearchResultLine ("       Aviso:   {0}" -f $match.RevisionWarning) -Color Yellow
