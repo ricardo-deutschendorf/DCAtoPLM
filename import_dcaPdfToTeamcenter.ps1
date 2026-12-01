@@ -3472,6 +3472,17 @@ function Invoke-DcaMain {
     $batchProcessingDuration.TotalSeconds -
     $documentTotalSeconds
 
+    $searchPreparationSeconds = 0.0
+
+    if ($null -ne $script:DcaExecutionStartedAt) {
+
+      $searchPreparationSeconds =
+      (
+        $batchProcessingStartedAt -
+        $script:DcaExecutionStartedAt
+      ).TotalSeconds
+    }
+
     if ($unaccountedExecutionSeconds -lt 0) {
 
       $unaccountedExecutionSeconds =
@@ -3494,6 +3505,11 @@ function Invoke-DcaMain {
       "  Resumo total do tempo:"
     ) -ForegroundColor Cyan
 
+        Write-Host (
+      "    Busca ate iniciar importacao: {0,7:N2} s" -f
+      $searchPreparationSeconds
+    ) -ForegroundColor Yellow
+    
     # ==========================================================
     # TEMPOS ACUMULADOS DAS PESQUISAS DE PASTA
     # ==========================================================

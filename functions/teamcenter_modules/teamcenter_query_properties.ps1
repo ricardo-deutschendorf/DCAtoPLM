@@ -83,8 +83,8 @@ function Get-TeamcenterModelPropertyText {
     }
     catch {
         if ($Details) {
-            $error = Get-DcaTeamcenterRootException $_.Exception
-            Write-Warn "Nao foi possivel ler a propriedade '$PropertyName' do tipo '$($objectType.FullName)': $($error.Message)"
+            $rootException = Get-DcaTeamcenterRootException $_.Exception
+            Write-Warn "Nao foi possivel ler a propriedade '$PropertyName' do tipo '$($objectType.FullName)': $($rootException.Message)"
         }
     }
 
@@ -166,8 +166,8 @@ function Show-DcaTeamcenterRevisionProperties {
         }
     }
     catch {
-        $error = Get-DcaTeamcenterRootException $_.Exception
-        throw "Nao foi possivel carregar as propriedades da revisao: $($error.Message)"
+        $rootException = Get-DcaTeamcenterRootException $_.Exception
+        throw "Nao foi possivel carregar as propriedades da revisao: $($rootException.Message)"
     }
 
       # Localiza as formas de leitura disponibilizadas pela API.
