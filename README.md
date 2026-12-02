@@ -184,7 +184,21 @@ DCA_IMPORTER_SOURCE=\\servidor\pasta\ImportarGD
 DCA_IMPORTER_DESTINATION=C:\Temp\ImportarGD
 DCA_IMPORTER_PATH=C:\Temp\ImportarGD\Importar GD.exe
 DCA_TEMP_FOLDER=C:\Temp\DCAtoPLM
+DCA_RETRY_COUNT=2
+DCA_RETRY_DELAY_SECONDS=2
 ```
+
+`DCA_RETRY_COUNT` define quantas tentativas adicionais sao feitas apos uma
+falha temporaria. `DCA_RETRY_DELAY_SECONDS` define a espera entre tentativas.
+
+Os arquivos temporarios sao isolados por execucao em:
+
+```text
+DCA_TEMP_FOLDER\runs\<EXECUCAO>\
+```
+
+Logs e CSV continuam em `DCA_TEMP_FOLDER\logs` e
+`DCA_TEMP_FOLDER\reports`.
 
 Os PDFs, Word e Excel temporários são gravados em `DCA_TEMP_FOLDER`. O log e o
 relatório da execução ficam nas subpastas `logs` e `reports`.
@@ -250,6 +264,7 @@ DCA_TC_STANDARD_INITIAL_REVISION=001
 DCA_TC_DATASET_COMPANY=Empresa
 DCA_TC_INTEGER_PROPERTIES=propriedade1;propriedade2
 DCA_TC_APPROVED_WORKFLOW=NOME_DO_TEMPLATE
+DCA_TC_OBSOLETE_WORKFLOW=NOME_DO_TEMPLATE_OBSOLETO
 ```
 
 `DCA_TC_INTEGER_PROPERTIES` aceita nomes separados por ponto e vírgula, vírgula
@@ -272,7 +287,6 @@ DCA_PDM_VAR_NDT_APPROVER=Aprovador
 DCA_PDM_VAR_NDT_APPROVAL_DATE=DataAprovacao
 DCA_PDM_VAR_XXDA_REVISION=Revision
 DCA_PDM_VAR_XXRE_REVISION=Revision
-DCA_PDM_DISCOVER_CARD_VARIABLES=true
 ```
 
 Vários nomes podem ser separados por `|` ou `;`. O script testa os nomes na
@@ -299,6 +313,9 @@ DCA_TC_EXCEL_XLS_REFERENCE=excel
 DCA_TC_EXCEL_XLSX_DATASET_TYPE=MSExcelX
 DCA_TC_EXCEL_XLSX_TOOL=Excel
 DCA_TC_EXCEL_XLSX_REFERENCE=excel
+DCA_TC_EXCEL_XLSM_DATASET_TYPE=MSExcelM
+DCA_TC_EXCEL_XLSM_TOOL=Excel
+DCA_TC_EXCEL_XLSM_REFERENCE=excel
 ```
 
 ### Pastas excluídas

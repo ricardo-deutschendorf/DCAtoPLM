@@ -72,7 +72,11 @@ function Get-DcaVault {
             # O Login exige texto puro: a senha existe so durante a chamada e e liberada no finally.
             $passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
             $plainTextPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
-            $vault.Login($user, $plainTextPassword, $vaultNameClean)
+            Invoke-DcaControlledRetry `
+                -OperationName "Login no vault PDM" `
+                -Operation {
+                    $vault.Login($user, $plainTextPassword, $vaultNameClean)
+                } | Out-Null
             $plainTextPassword = $null
         }
         else {
@@ -80,7 +84,11 @@ function Get-DcaVault {
             if ($credentialConfigured) {
                 Write-Warn "Arquivo de credencial do vault nao encontrado em '$credentialPath'. Tentando LoginAuto."
             }
-            $vault.LoginAuto($vaultNameClean, 0)
+            Invoke-DcaControlledRetry `
+                -OperationName "LoginAuto no vault PDM" `
+                -Operation {
+                    $vault.LoginAuto($vaultNameClean, 0)
+                } | Out-Null
         }
 
         # --- 3. Validar e guardar a conexao ---

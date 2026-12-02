@@ -28,6 +28,9 @@ function Copy-PdfToTemporaryFolder {
     # --- 2. Pasta temporaria (DCA_TEMP_FOLDER, definida no .env) ---
     $temporaryFolder = ([string]$env:DCA_TEMP_FOLDER).Trim()
     if ([string]::IsNullOrWhiteSpace($temporaryFolder)) { throw "DCA_TEMP_FOLDER deve ser configurado no arquivo .env." }
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:DcaRunTemporaryFolder)) {
+        $temporaryFolder = [string]$script:DcaRunTemporaryFolder
+    }
     $null = New-Item -Path $temporaryFolder -ItemType Directory -Force -ErrorAction Stop
 
     # --- 3. Nome seguro: remove caracteres invalidos no Windows ---

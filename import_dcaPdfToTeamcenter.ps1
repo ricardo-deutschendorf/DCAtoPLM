@@ -121,6 +121,8 @@ $ErrorActionPreference =
 #   Evita consultar repetidamente o mesmo codigo no Teamcenter.
 $script:DcaVault = $null
 $script:DcaVaultTried = $false
+Set-Variable -Name "DcaPdmStateCache" -Scope Script -Value ([System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase))
+Set-Variable -Name "DcaPdmCardCache" -Scope Script -Value ([System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase))
 
 # Tempos acumulados das pesquisas de pasta realizadas durante
 # a execucao atual.
@@ -284,6 +286,8 @@ $requiredFunctions =
 
   # Logs e relatorios.
   "Initialize-DcaExecutionArtifacts",
+  "Test-DcaStartupConfiguration",
+  "Invoke-DcaControlledRetry",
   "Stop-DcaExecutionLog",
   "Export-DcaBatchReport",
   "Import-DcaRetryReport",
@@ -688,6 +692,13 @@ function Test-DcaApproverFieldsBlocked {
 # FLUXO PRINCIPAL
 # ============================================================
 function Invoke-DcaMain {
+
+  try {
+    [void](Test-DcaStartupConfiguration)
+  }
+  catch {
+    throw "Falha na validacao da configuracao antes do inicio: $($_.Exception.Message)"
+  }
 
   # Coordena o fluxo completo da execucao.
   #
@@ -2372,10 +2383,11 @@ function Invoke-DcaMain {
             -Entry $document.SelectedPdf.File
         )
 
-        $prevalidatedSourcePath =
-        Get-DcaValidFilePathFromOutput `
-          -Outputs $prevalidatedSourceOutputs `
-          -Operation "Pre-validacao do documento no PDM"
+        [void] (
+          Get-DcaValidFilePathFromOutput `
+            -Outputs $prevalidatedSourceOutputs `
+            -Operation "Pre-validacao do documento no PDM"
+        )
 
         $approverToSend = [string]$document.Approver
         $approvalDateToSend = [string]$document.ApprovalDate

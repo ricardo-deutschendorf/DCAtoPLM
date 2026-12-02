@@ -158,7 +158,10 @@ function Get-TeamcenterSettings {
     }
 
     # --- 5. Confirmar o servidor (evita conectar em Processo estando em Teste, ou o inverso) ---
-    $expectedHost = if ($environment -eq "Teste") { "perto30-novo.perto.com.br" } else { "perto37-novo.perto.com.br" }
+    $expectedHost = ([string](if ($environment -eq "Teste") { $env:DCA_TC_TEST_EXPECTED_HOST } else { $env:DCA_TC_PROCESS_EXPECTED_HOST })).Trim()
+    if ([string]::IsNullOrWhiteSpace($expectedHost)) {
+        throw "O host esperado do Teamcenter nao foi configurado para o ambiente '$environment'."
+    }
 
     if ($parsedUri.Host -ine $expectedHost) {
         throw "A URL configurada nao corresponde ao ambiente. Ambiente: '$environment'. Servidor esperado: '$expectedHost'. Servidor recebido: '$($parsedUri.Host)'."
@@ -212,7 +215,13 @@ function Connect-Teamcenter {
     # --- 5. Autenticar (a senha nunca aparece em mensagens ou diagnosticos) ---
     if ([string]::IsNullOrWhiteSpace([string]$settings.Password)) { throw "A senha do Teamcenter ficou vazia antes da autenticacao." }
 
-    try { $authenticatedUser = $script:TeamcenterSession.login($settings.User, $settings.Password, "", "", "SoaAppX") }
+    try {
+        $authenticatedUser = Invoke-DcaControlledRetry `
+            -OperationName "Autenticacao no Teamcenter" `
+            -Operation {
+                $script:TeamcenterSession.login($settings.User, $settings.Password, "", "", "SoaAppX")
+            }
+    }
     catch {
         # A mensagem real pode estar em excecoes internas do assembly.
         $root = $_.Exception; while ($null -ne $root.InnerException) { $root = $root.InnerException }

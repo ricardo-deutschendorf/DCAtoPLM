@@ -15,15 +15,28 @@ function Get-DcaPdmFileState {
     $filePath = [string]$Entry.FullName
     if ([string]::IsNullOrWhiteSpace($filePath)) { return $null }
 
+    if ($null -ne $script:DcaPdmStateCache -and
+        $script:DcaPdmStateCache.ContainsKey($filePath)) {
+        return $script:DcaPdmStateCache[$filePath]
+    }
+
     try {
         $parentFolder = $null
         $pdmFile = $script:DcaVault.GetFileFromPath($filePath, [ref]$parentFolder)
-        if ($null -eq $pdmFile) { return $null }
+        if ($null -eq $pdmFile) {
+            $script:DcaPdmStateCache[$filePath] = $null
+            return $null
+        }
 
         $currentState = $pdmFile.CurrentState
-        if ($null -eq $currentState) { return $null }
+        if ($null -eq $currentState) {
+            $script:DcaPdmStateCache[$filePath] = $null
+            return $null
+        }
 
-        return ([string]$currentState.Name).Trim()
+        $state = ([string]$currentState.Name).Trim()
+        $script:DcaPdmStateCache[$filePath] = $state
+        return $state
     }
     catch {
         if ($Details) {
@@ -129,6 +142,12 @@ function Get-DcaPdmVariableValue {
     )
     if ($names.Count -eq 0) { return $null }
 
+    $cacheKey = "{0}|{1}" -f $filePath, ($names -join "|")
+    if ($null -ne $script:DcaPdmCardCache -and
+        $script:DcaPdmCardCache.ContainsKey($cacheKey)) {
+        return $script:DcaPdmCardCache[$cacheKey]
+    }
+
     $parentFolder = $null
     $variableReader = $null
 
@@ -183,6 +202,9 @@ function Get-DcaPdmVariableValue {
 
                 if ($valueText) {
                     if ($Details) { Write-Host "  Cartao de dados: '$currentName' = '$valueText'" -ForegroundColor Cyan }
+                    if ($null -ne $script:DcaPdmCardCache) {
+                        $script:DcaPdmCardCache[$cacheKey] = $valueText
+                    }
                     return $valueText
                 }
             }

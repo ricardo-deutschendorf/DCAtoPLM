@@ -192,7 +192,13 @@ function Test-DcaTeamcenterItemExists {
       Write-Host "  Consultando Item '$itemCodeClean'..." -ForegroundColor DarkGray
     }
 
-    $revision = Get-DcaTeamcenterBaseObject ($method.Invoke($null, @([string]$itemCodeClean)))
+    $revision = Get-DcaTeamcenterBaseObject (
+      Invoke-DcaControlledRetry `
+        -OperationName "Consulta do Item '$itemCodeClean' no Teamcenter" `
+        -Operation {
+          $method.Invoke($null, @([string]$itemCodeClean))
+        }
+    )
 
     if ($null -eq $revision) {
       $result = New-DcaTeamcenterItemExistsResult -Status "Nao" -Exists $false `

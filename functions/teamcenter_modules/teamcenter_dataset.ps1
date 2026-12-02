@@ -842,6 +842,9 @@ function Copy-DcaWordToTemporaryFolder {
 
   $temporaryFolder = ([string]$env:DCA_TEMP_FOLDER).Trim()
   if ([string]::IsNullOrWhiteSpace($temporaryFolder)) { throw "DCA_TEMP_FOLDER deve ser configurado no arquivo .env." }
+  if (-not [string]::IsNullOrWhiteSpace([string]$script:DcaRunTemporaryFolder)) {
+    $temporaryFolder = [string]$script:DcaRunTemporaryFolder
+  }
   $null = New-Item -Path $temporaryFolder -ItemType Directory -Force -ErrorAction Stop
 
   $safeItemCode = ($ItemCode.Trim() -replace '[\\/:*?"<>|]', '_').Trim().TrimEnd(".", " ")

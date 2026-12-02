@@ -12,6 +12,113 @@ function ConvertTo-DcaReportBoolean {
     return ([string]$Value).Trim() -match '^(?i:true|1|sim|yes)$'
 }
 
+function Get-DcaPositiveIntegerSetting {
+    param(
+        [string]$Name,
+        [int]$Default,
+        [int]$Minimum = 0,
+        [int]$Maximum = 60
+    )
+
+    $rawValue = ([string][System.Environment]::GetEnvironmentVariable($Name)).Trim()
+    $parsedValue = 0
+    if (-not [int]::TryParse($rawValue, [ref]$parsedValue) -or
+        $parsedValue -lt $Minimum -or $parsedValue -gt $Maximum) {
+        return $Default
+    }
+    return $parsedValue
+}
+
+function Invoke-DcaControlledRetry {
+    param(
+        [Parameter(Mandatory)][scriptblock]$Operation,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$OperationName,
+        [int]$AttemptCount = (Get-DcaPositiveIntegerSetting -Name "DCA_RETRY_COUNT" -Default 2 -Minimum 0 -Maximum 10),
+        [int]$DelaySeconds = (Get-DcaPositiveIntegerSetting -Name "DCA_RETRY_DELAY_SECONDS" -Default 2 -Minimum 1 -Maximum 60)
+    )
+
+    $lastException = $null
+    for ($attempt = 0; $attempt -le $AttemptCount; $attempt++) {
+        try {
+            return & $Operation
+        }
+        catch {
+            $lastException = $_.Exception
+            if ($attempt -ge $AttemptCount) { break }
+
+            Write-Warn (
+                "$OperationName falhou na tentativa $($attempt + 1)/$($AttemptCount + 1). " +
+                "Nova tentativa em $DelaySeconds s."
+            )
+            Start-Sleep -Seconds $DelaySeconds
+        }
+    }
+
+    throw $lastException
+}
+
+function Test-DcaStartupConfiguration {
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $environment = ([string]$env:DCA_TC_ENV).Trim()
+    if (-not $Preview) {
+        if ($environment -notin @("Teste", "Processo")) {
+            $errors.Add("DCA_TC_ENV deve ser Teste ou Processo.")
+        }
+
+        $environmentPrefix = if ($environment -ieq "Processo") { "PROCESS" } else { "TEST" }
+        $url = if ($environmentPrefix -eq "PROCESS") { [string]$env:DCA_TC_PROCESS_URL } else { [string]$env:DCA_TC_TEST_URL }
+        $user = if ($environmentPrefix -eq "PROCESS") { [string]$env:DCA_TC_PROCESS_USER } else { [string]$env:DCA_TC_TEST_USER }
+        $expectedHost = if ($environmentPrefix -eq "PROCESS") { [string]$env:DCA_TC_PROCESS_EXPECTED_HOST } else { [string]$env:DCA_TC_TEST_EXPECTED_HOST }
+
+        $parsedUri = $null
+        if (-not [System.Uri]::TryCreate($url.Trim(), [System.UriKind]::Absolute, [ref]$parsedUri) -or
+            $parsedUri.Scheme -notin @("http", "https")) {
+            $errors.Add("A URL do Teamcenter do ambiente ativo esta ausente ou invalida.")
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($expectedHost) -and $parsedUri.Host -ine $expectedHost.Trim()) {
+            $errors.Add("A URL do Teamcenter nao corresponde ao host esperado configurado.")
+        }
+        if ([string]::IsNullOrWhiteSpace($user)) {
+            $errors.Add("O usuario do Teamcenter do ambiente ativo esta vazio.")
+        }
+    }
+
+    $temporaryFolder = ([string]$env:DCA_TEMP_FOLDER).Trim()
+    if ([string]::IsNullOrWhiteSpace($temporaryFolder)) {
+        $errors.Add("DCA_TEMP_FOLDER esta vazio.")
+    }
+
+    if (-not $Preview) {
+        $importerPath = ([string]$env:DCA_IMPORTER_PATH).Trim()
+        $importerSource = ([string]$env:DCA_IMPORTER_SOURCE).Trim()
+        $importerDestination = ([string]$env:DCA_IMPORTER_DESTINATION).Trim()
+        if ([string]::IsNullOrWhiteSpace($importerPath)) {
+            $errors.Add("DCA_IMPORTER_PATH esta vazio.")
+        }
+        elseif (-not (Test-Path -LiteralPath $importerPath -PathType Leaf) -and
+                ([string]::IsNullOrWhiteSpace($importerSource) -or [string]::IsNullOrWhiteSpace($importerDestination))) {
+            $errors.Add("O Importar GD nao existe e DCA_IMPORTER_SOURCE/DCA_IMPORTER_DESTINATION nao estao configurados.")
+        }
+    }
+
+    if (-not $NoVaultApi) {
+        $vaultName = ([string]$env:DCA_VAULT_NAME).Trim()
+        $pdmLibrary = ([string]$env:DCA_PDM_LIB).Trim()
+        if ([string]::IsNullOrWhiteSpace($vaultName)) {
+            $errors.Add("DCA_VAULT_NAME esta vazio.")
+        }
+        if ([string]::IsNullOrWhiteSpace($pdmLibrary) -or -not (Test-Path -LiteralPath $pdmLibrary -PathType Leaf)) {
+            $errors.Add("DCA_PDM_LIB nao aponta para Interop.EdmLib.dll.")
+        }
+    }
+
+    if ($errors.Count -gt 0) {
+        throw ("Configuracao incompleta:`n- " + ($errors -join "`n- "))
+    }
+
+    return $true
+}
+
 # Retorna uma coluna opcional do relatorio ou texto vazio.
 function Get-DcaReportOptionalText {
     param(
@@ -42,8 +149,10 @@ function Initialize-DcaExecutionArtifacts {
 
     $logFolder = Join-Path $temporaryFolder "logs"
     $reportFolder = Join-Path $temporaryFolder "reports"
+    $runFolder = Join-Path (Join-Path $temporaryFolder "runs") $script:DcaExecutionId
+    $script:DcaRunTemporaryFolder = $runFolder
 
-    foreach ($folder in @($logFolder, $reportFolder)) {
+    foreach ($folder in @($logFolder, $reportFolder, $runFolder)) {
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) {
             $null = New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop
         }
