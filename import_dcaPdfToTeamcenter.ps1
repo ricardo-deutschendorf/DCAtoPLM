@@ -286,6 +286,7 @@ $requiredFunctions =
 
   # Logs e relatorios.
   "Initialize-DcaExecutionArtifacts",
+  "Get-DcaExpectedTeamcenterHost",
   "Test-DcaStartupConfiguration",
   "Invoke-DcaControlledRetry",
   "Stop-DcaExecutionLog",
@@ -618,7 +619,7 @@ function Show-DcaNdtLinkResult {
         Write-Warn "O Processo '$ItemCode' foi criado, mas ainda nao foi localizado para receber o vinculo NDT."
       }
       else {
-        Write-Warn "O NDT '$ItemCode' foi importado, mas o Processo ainda nao existe. O NDT permanecera no Teamcenter para vinculacao posterior."
+        if ($Details) { Write-Host "  NDT '$ItemCode' sem Processo." -ForegroundColor DarkGray }
       }
     }
     "NaoConfirmado" {
@@ -2358,7 +2359,7 @@ function Invoke-DcaMain {
         if ($document.RequestedMode -eq "RecoverExisting") {
 
           Write-Warn (
-            "Recuperando o PDF no Item existente: " +
+            "Recuperando o documento no Item existente: " +
             "$createdCode/" +
             "$($document.ExpectedTeamcenterRevision)"
           )
@@ -3221,24 +3222,27 @@ function Invoke-DcaMain {
     }
   }
 
-  if ($pendingNdtLinks.Count -gt 0) {
+   # NDTs sem Processo ou com falha no vinculo, marcados no resumo.
+  $linkNotes =
+  [System.Collections.Generic.Dictionary[string, string]]::new(
+    [System.StringComparer]::OrdinalIgnoreCase
+  )
 
-    Write-AnimatedLine ""
+  foreach ($pendingLink in $pendingNdtLinks) {
 
-    Write-Info (
-      "Vinculando desenhos NDT as Pastas NDT..."
-    )
+    $linkResult =
+    Add-DcaNdtDrawingToProcessFolder `
+      -NdtRevision $pendingLink.Revision `
+      -ProcessItemCode $pendingLink.ItemCode
 
-    foreach ($pendingLink in $pendingNdtLinks) {
+    switch ([string]$linkResult.Status) {
+      "ProcessoNaoEncontrado" { $linkNotes[$pendingLink.ItemCode] = "Sem Processo" }
+      "NaoConfirmado"         { $linkNotes[$pendingLink.ItemCode] = "Vinculo nao confirmado" }
+      "Erro"                  { $linkNotes[$pendingLink.ItemCode] = "Falha no vinculo" }
+    }
 
-      $linkResult =
-      Add-DcaNdtDrawingToProcessFolder `
-        -NdtRevision $pendingLink.Revision `
-        -ProcessItemCode $pendingLink.ItemCode
-
-      Show-DcaNdtLinkResult `
-        -Result $linkResult `
-        -ItemCode $pendingLink.ItemCode
+    if ($Details) {
+      Show-DcaNdtLinkResult -Result $linkResult -ItemCode $pendingLink.ItemCode
     }
   }
 
@@ -3246,150 +3250,45 @@ function Invoke-DcaMain {
   # 8. RESUMO FINAL
   # ============================================================
 
-  Write-Section `
-    -Title "Resumo da importacao"
+   Write-Section `
+    -Title "Resumo da importacao (Teamcenter de $($script:TeamcenterEnvironment))"
 
   Write-AnimatedLine ""
 
-  # Apresenta um resultado individual para cada documento,
-  # diferenciando criacao, importacao do PDF e workflow.
+  # Uma linha por documento.
   foreach ($result in $batchResults) {
+
+    $locationKey = Get-DcaImportLocationKey $result.DocumentType $result.ItemCode
+
+    $revision = [string]$result.ClientRevision
+    if ($importLocations.ContainsKey($locationKey)) {
+      $revision = [string]$importLocations[$locationKey].RevisionId
+    }
+
+    $line = "  {0,-18} Rev {1,-8}" -f $result.ItemCode, $revision
+
     if (-not $result.Succeeded) {
-
-      if ($result.Operation -eq "RecoverExisting") {
-
-        Write-Failure (
-          "$($result.ItemCode) -> Recuperacao nao concluida: " +
-          $result.ErrorMessage
-        )
-      }
-      elseif ($result.Operation -eq "DatasetOnly") {
-
-        Write-Failure (
-          "$($result.ItemCode) -> Dataset nao importado: " +
-          $result.ErrorMessage
-        )
-      }
-      elseif (
-        $result.ItemCreated -and
-        $result.PdfImported
-      ) {
-
-        Write-Failure (
-          "$($result.ItemCode) -> Item e PDF importados, " +
-          "mas uma etapa posterior falhou: " +
-          $result.ErrorMessage
-        )
-      }
-      elseif ($result.ItemCreated) {
-
-        Write-Failure (
-          "$($result.ItemCode) -> Item criado, " +
-          "mas o processamento nao foi concluido: " +
-          $result.ErrorMessage
-        )
-      }
-      else {
-
-        Write-Failure (
-          "$($result.ItemCode) -> Criacao nao concluida: " +
-          $result.ErrorMessage
-        )
-      }
-
+      $partial = if ($result.ItemCreated) { "(Item criado) " } else { "" }
+      Write-Host "$line FALHOU  $partial$($result.ErrorMessage)" -ForegroundColor Red
       continue
     }
 
-    if ($result.DatasetAlreadyExists -and -not $result.NdtDrawingImported) {
-      Write-Success (
-        "$($result.ItemCode) -> Dataset ja existente; " +
-        "nenhuma nova importacao foi realizada"
-      )
-      continue
-    }
+    $status =
+    if ($result.DatasetAlreadyExists -and -not $result.NdtDrawingImported) { "Ja existia" }
+    elseif ($result.WorkflowStarted) { "OK  aprovacao" }
+    else { "OK" }
 
-    if (
-      $result.Operation -eq "RecoverExisting" -and
-      $result.PdfImported
-    ) {
+    Write-Host ("{0} {1,-16}" -f $line, $status) -ForegroundColor Green -NoNewline
 
-      $recoveryMessage =
-      "$($result.ItemCode) -> " +
-      "$($result.TeamcenterCode) - " +
-      "PDF recuperado no Item existente"
-
-      if ($result.WorkflowStarted) {
-
-        $recoveryMessage +=
-        " - workflow solicitado"
-      }
-
-      Write-Success $recoveryMessage
-
-      continue
-    }
-
-    if (
-      $result.Operation -eq "DatasetOnly" -and
-      $result.PdfImported
-    ) {
-
-      Write-Success (
-        "$($result.ItemCode) -> " +
-        "$($result.TeamcenterCode)"
-      )
-
-      continue
-    }
-
-    if (
-      $result.ItemCreated -and
-      $result.PdfImported
-    ) {
-
-      $successMessage =
-      "$($result.ItemCode) -> " +
-      "$($result.TeamcenterCode) - " +
-      $(if (
-          $result.DocumentType -eq "NDT" -and
-          $result.NdtDrawingImported
-        ) {
-          "Item, PDF e desenho NDT importados"
-        }
-        elseif ($result.DocumentType -eq "NDT") {
-          "Item e PDF importados; desenho NDT nao confirmado"
-        }
-        else {
-          "Item e PDF importados"
-      })
-
-      if ($result.WorkflowStarted) {
-        $successMessage += " - workflow solicitado"
-      }
-
-      Write-Success $successMessage
-
-      $locationKey = Get-DcaImportLocationKey $result.DocumentType $result.ItemCode
-      if ($importLocations.ContainsKey($locationKey)) {
-        Show-DcaNdtImportLocation -Location $importLocations[$locationKey]
-      }
-    }
-    elseif (
-      $result.ItemCreated -and
-      -not $result.PdfImported
-    ) {
-
-      Write-Failure (
-        "$($result.ItemCode) -> Item criado, " +
-        "mas PDF nao importado: " +
-        $result.ErrorMessage
-      )
+    if ($result.DocumentType -eq "NDT" -and $linkNotes.ContainsKey([string]$result.ItemCode)) {
+      Write-Host $linkNotes[[string]$result.ItemCode] -ForegroundColor Yellow
     }
     else {
+      Write-Host ""
+    }
 
-      Write-Warn (
-        "$($result.ItemCode) -> Resultado sem classificacao."
-      )
+    if ($Details -and $importLocations.ContainsKey($locationKey)) {
+      Show-DcaNdtImportLocation -Location $importLocations[$locationKey]
     }
   }
   $successCount =

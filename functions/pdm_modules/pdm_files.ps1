@@ -34,9 +34,9 @@ function Search-DcaVaultPdfEntries {
   param(
     [Parameter(Mandatory)][ValidateNotNull()]$Vault,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SearchText,
-    [string]$StartFolderPath
+    [string]$StartFolderPath,
+    [string]$CardVariable
   )
-
   $text = $SearchText.Trim()
   if (-not $text) { throw "O texto da pesquisa no Vault ficou vazio." }
 
@@ -48,7 +48,14 @@ function Search-DcaVaultPdfEntries {
   $search = $Vault.CreateSearch()
   if ($null -eq $search) { throw "A API do PDM nao retornou um objeto de pesquisa." }
 
-  $search.FileName = $likePattern
+    $cardVariable = ([string]$CardVariable).Trim()
+  if ($cardVariable) {
+    # Pesquisa pelo valor da variavel do cartao, em vez do nome do arquivo.
+    $search.AddVariable($cardVariable, $likePattern)
+  }
+  else {
+    $search.FileName = $likePattern
+  }
   $search.FindHistoricStates = $false # sem versoes historicas
 
   $startPath = ([string]$StartFolderPath).Trim()

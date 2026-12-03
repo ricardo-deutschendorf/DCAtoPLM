@@ -101,6 +101,101 @@ function ConvertFrom-DcaSelectionText {
   return , $selected
 }
 
+# Nomes das variaveis do cartao usadas na pesquisa por codigo.
+function Get-DcaCardCodeVariableNames {
+  $configured = [string][Environment]::GetEnvironmentVariable("DCA_PDM_VAR_SEARCH_CODES")
+  if ([string]::IsNullOrWhiteSpace($configured)) { $configured = "NE_Cod|FP_Num|DE_CodDes" }
+
+  return @(
+    $configured -split '[|;]' |
+      ForEach-Object { ([string]$_).Trim() } |
+      Where-Object { $_ }
+  )
+}
+
+# Pesquisa no vault pelo VALOR de variaveis do cartao (uma pesquisa por variavel).
+# Retorna entradas no mesmo formato das pesquisas por nome.
+function Search-DcaVaultEntriesByCardCode {
+  param(
+    [Parameter(Mandatory)][ValidateNotNull()]$Vault,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SearchText,
+    [Parameter(Mandatory)][string[]]$VariableNames
+  )
+
+  # * e ? viram curingas SQL; sem curinga, a pesquisa e parcial.
+  $likeText = ($SearchText.Trim() -replace '\*', '%' -replace '\?', '_')
+  if ($likeText -notmatch '%') { $likeText = "%$likeText%" }
+
+  $allowedExtensions = @(".pdf", ".doc", ".docx", ".xls", ".xlsx", ".slddrw")
+  $excludedFolders = @(
+    ([string][Environment]::GetEnvironmentVariable("DCA_EXCLUDED_FOLDERS")) -split '\|' |
+      ForEach-Object { $_.Trim() } |
+      Where-Object { $_ }
+  )
+
+  $entries = [System.Collections.Generic.List[object]]::new()
+  $knownPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+  foreach ($variableName in $VariableNames) {
+    try {
+      $search = $Vault.CreateSearch()
+      $search.Clear()
+      $search.StartFolderID = 0
+      $search.Recursive = $true
+      $search.FindFiles = $true
+      $search.FindFolders = $false
+      $search.AddVariable($variableName, $likeText)
+
+      $result = $search.GetFirstResult()
+      $found = 0
+      while ($null -ne $result) {
+        $fullName = ([string]$result.Path).Trim()
+        $extension = [System.IO.Path]::GetExtension($fullName)
+
+        $skip = (-not $fullName) -or
+          ($allowedExtensions -notcontains $extension.ToLowerInvariant()) -or
+          # SLDDRW so interessa dentro de "Folhas NDT".
+          ($extension -ieq ".slddrw" -and -not (Test-DcaPathSegment $fullName "Folhas NDT")) -or
+          (@($excludedFolders | Where-Object { Test-DcaPathSegment $fullName $_ }).Count -gt 0)
+
+        if (-not $skip -and $knownPaths.Add($fullName)) {
+          $found++
+          $entries.Add([PSCustomObject]@{
+              Name = [System.IO.Path]::GetFileName($fullName)
+              BaseName = [System.IO.Path]::GetFileNameWithoutExtension($fullName)
+              FullName = $fullName
+              Extension = $extension
+              FromVault = $true
+              MatchedByCard = $true
+              MatchedVariable = $variableName
+          })
+        }
+        $result = $search.GetNextResult()
+      }
+
+      if ($Details) { Write-Host "  Cartao '$variableName' ~ '$likeText': $found arquivo(s)" -ForegroundColor DarkGray }
+    }
+    catch {
+      if ($Details) {
+        Write-Warn "Pesquisa pela variavel '$variableName' falhou: $($_.Exception.GetBaseException().Message)"
+      }
+    }
+  }
+
+  return $entries.ToArray()
+}
+
+function Get-DcaCardCodeVariableNames {
+  $configured = [string]$env:DCA_PDM_VAR_SEARCH_CODES
+  if ([string]::IsNullOrWhiteSpace($configured)) { $configured = "NE_Cod|FP_Num|DE_CodDes" }
+
+  return @(
+    $configured -split '[|;]' |
+      ForEach-Object { ([string]$_).Trim() } |
+      Where-Object { $_ }
+  )
+}
+
 function Select-DcaPdfByCode {
   param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FolderPath,
@@ -207,9 +302,11 @@ function Select-DcaPdfByCode {
     )
   }
 
-  # --- 4. API do PDM primeiro (se falhar ou vier vazia, usa o disco) ---
+ 
+  # --- 4. API do PDM primeiro (nome do arquivo + variaveis do cartao) ---
   $matchingFiles = [System.Collections.Generic.List[object]]::new()
   $knownPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+  $cardMatchedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
   $apiEntries = $null
   $vault = Get-DcaVault
@@ -217,8 +314,33 @@ function Select-DcaPdfByCode {
   if ($null -ne $vault) {
     Write-Info "Consultando o vault..."
     try {
-      $apiEntries = @(Search-DcaVaultPdfEntries -Vault $vault -SearchText $searchPattern)
-        Write-Info "Resultados retornados pelo Vault: $($apiEntries.Count)"
+      $nameEntries = @(Search-DcaVaultPdfEntries -Vault $vault -SearchText $searchPattern)
+
+      $cardEntries = @()
+      try {
+        $cardEntries = @(
+          Search-DcaVaultEntriesByCardCode -Vault $vault -SearchText $searchPattern `
+            -VariableNames (Get-DcaCardCodeVariableNames)
+        )
+      }
+      catch {
+        if ($Details) { Write-Warn "Pesquisa pelo cartao falhou: $($_.Exception.GetBaseException().Message)" }
+      }
+
+      # Uniao por caminho; o que veio do cartao fica marcado.
+      $merged = [System.Collections.Generic.List[object]]::new()
+      $mergedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+      foreach ($entry in $nameEntries) {
+        if ($mergedPaths.Add([string]$entry.FullName)) { $merged.Add($entry) }
+      }
+      foreach ($entry in $cardEntries) {
+        $null = $cardMatchedPaths.Add([string]$entry.FullName)
+        if ($mergedPaths.Add([string]$entry.FullName)) { $merged.Add($entry) }
+      }
+
+      $apiEntries = @($merged)
+      Write-Info "Resultados retornados pelo Vault: $($apiEntries.Count) (nome: $($nameEntries.Count), cartao: $($cardEntries.Count))"
 
       if ($apiEntries.Count -eq 0) {
         Write-Warn "A API do PDM nao retornou resultados. A pesquisa sera repetida nos arquivos locais."
@@ -230,8 +352,6 @@ function Select-DcaPdfByCode {
       $apiEntries = $null
     }
   }
-
-  $separator = [string][System.IO.Path]::DirectorySeparatorChar
 
   # --- 5. Pesquisar em cada categoria ---
   foreach ($searchFolder in $searchFolders) {
@@ -352,9 +472,12 @@ function Select-DcaPdfByCode {
 
       $parsedName = ConvertFrom-PdfFileName -BaseName $pdfEntry.BaseName -DocumentType $entryDocumentType
 
-      $isMatch = Test-DcaCodeMatch `
-        -BaseName $pdfEntry.BaseName -ParsedCode $parsedName.SourceCode `
-        -Pattern $searchPattern -UsesWildcard $true
+      # Achado pelo cartao ja corresponde ao codigo; os demais passam pela comparacao do nome.
+      $isMatch = $cardMatchedPaths.Contains($entryFullName) -or (
+        Test-DcaCodeMatch `
+          -BaseName $pdfEntry.BaseName -ParsedCode $parsedName.SourceCode `
+          -Pattern $searchPattern -UsesWildcard $true
+      )
       if (-not $isMatch) { continue }
 
       # Um resultado por caminho completo.

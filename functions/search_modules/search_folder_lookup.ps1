@@ -64,8 +64,10 @@ function Select-DcaPdfsByFolder {
 
       # Folhas NDT fica aninhada em FP - Ficha de Processo (PDF) e deve ser
       # verificada antes de Processo, pois o caminho tambem comeca por ele.
-      $isProcess = $rel -ieq $processFolder -or $rel.StartsWith("$processFolder\", [System.StringComparison]::OrdinalIgnoreCase)
-      $isNdt = $isProcess -and @($rel -split '[\\/]' | Where-Object { $_.Trim() -ieq "Folhas NDT" }).Count -gt 0
+      # Folhas NDT fica em "FP - Ficha de Processo" (sem PDF); a variante "(PDF)" tambem e aceita.
+      $firstSegment = ([string]($rel -split '[\\/]')[0]).Trim()
+      $isProcessRoot = $firstSegment -ieq "FP - Ficha de Processo" -or $firstSegment -ieq $processFolder
+      $isNdt = $isProcessRoot -and @($rel -split '[\\/]' | Where-Object { $_.Trim() -ieq "Folhas NDT" }).Count -gt 0
 
       $category = if ($isNdt) {
         $categories | Where-Object { $_.DocumentType -ieq "NDT" } | Select-Object -First 1
@@ -85,7 +87,7 @@ function Select-DcaPdfsByFolder {
         Name = $dir.Name
         RelativePath = $rel
         FullName = $full
-        CategoryFolder = if ($isNdt) { $processFolder } else { $category.FolderName }
+        CategoryFolder = if ($isNdt) { $firstSegment } else { $category.FolderName }
         DocumentCategory = $category.FolderName
         DocumentType = $category.DocumentType
         DisplayName = $category.DisplayName

@@ -158,10 +158,7 @@ function Get-TeamcenterSettings {
     }
 
     # --- 5. Confirmar o servidor (evita conectar em Processo estando em Teste, ou o inverso) ---
-    $expectedHost = ([string](if ($environment -eq "Teste") { $env:DCA_TC_TEST_EXPECTED_HOST } else { $env:DCA_TC_PROCESS_EXPECTED_HOST })).Trim()
-    if ([string]::IsNullOrWhiteSpace($expectedHost)) {
-        throw "O host esperado do Teamcenter nao foi configurado para o ambiente '$environment'."
-    }
+    $expectedHost = Get-DcaExpectedTeamcenterHost -Environment $environment
 
     if ($parsedUri.Host -ine $expectedHost) {
         throw "A URL configurada nao corresponde ao ambiente. Ambiente: '$environment'. Servidor esperado: '$expectedHost'. Servidor recebido: '$($parsedUri.Host)'."

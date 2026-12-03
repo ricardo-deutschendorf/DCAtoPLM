@@ -29,6 +29,19 @@ function Get-DcaPositiveIntegerSetting {
     return $parsedValue
 }
 
+function Get-DcaExpectedTeamcenterHost {
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet("Teste", "Processo")]
+        [string]$Environment
+    )
+
+    switch ($Environment) {
+        "Teste" { return "perto30-novo.perto.com.br" }
+        "Processo" { return "perto37-novo.perto.com.br" }
+    }
+}
+
 function Invoke-DcaControlledRetry {
     param(
         [Parameter(Mandatory)][scriptblock]$Operation,
@@ -68,15 +81,16 @@ function Test-DcaStartupConfiguration {
         $environmentPrefix = if ($environment -ieq "Processo") { "PROCESS" } else { "TEST" }
         $url = if ($environmentPrefix -eq "PROCESS") { [string]$env:DCA_TC_PROCESS_URL } else { [string]$env:DCA_TC_TEST_URL }
         $user = if ($environmentPrefix -eq "PROCESS") { [string]$env:DCA_TC_PROCESS_USER } else { [string]$env:DCA_TC_TEST_USER }
-        $expectedHost = if ($environmentPrefix -eq "PROCESS") { [string]$env:DCA_TC_PROCESS_EXPECTED_HOST } else { [string]$env:DCA_TC_TEST_EXPECTED_HOST }
+        $expectedEnvironment = if ($environmentPrefix -eq "PROCESS") { "Processo" } else { "Teste" }
+        $expectedHost = Get-DcaExpectedTeamcenterHost -Environment $expectedEnvironment
 
         $parsedUri = $null
         if (-not [System.Uri]::TryCreate($url.Trim(), [System.UriKind]::Absolute, [ref]$parsedUri) -or
             $parsedUri.Scheme -notin @("http", "https")) {
             $errors.Add("A URL do Teamcenter do ambiente ativo esta ausente ou invalida.")
         }
-        elseif (-not [string]::IsNullOrWhiteSpace($expectedHost) -and $parsedUri.Host -ine $expectedHost.Trim()) {
-            $errors.Add("A URL do Teamcenter nao corresponde ao host esperado configurado.")
+        elseif ($parsedUri.Host -ine $expectedHost) {
+            $errors.Add("DCA_TC_ENV=$environment exige o host '$expectedHost', mas a URL configurada aponta para '$($parsedUri.Host)'.")
         }
         if ([string]::IsNullOrWhiteSpace($user)) {
             $errors.Add("O usuario do Teamcenter do ambiente ativo esta vazio.")

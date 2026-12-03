@@ -620,7 +620,7 @@ function Add-DcaNdtDrawingToProcessFolder {
     $processMatch = Find-DcaProcessRevisionByCode -ItemCode $processCode
 
     if ($null -eq $processMatch -or $null -eq $processMatch.Revision) {
-      Write-Warn "Nenhum DCA Processo com o codigo '$processCode' foi encontrado. O desenho NDT nao foi vinculado a uma Pasta NDT."
+      if ($Details) { Write-Host "  Sem DCA Processo para '$processCode'." -ForegroundColor DarkGray }
       return [PSCustomObject]@{ Status = "ProcessoNaoEncontrado" }
     }
 
@@ -887,6 +887,7 @@ function Import-DcaWordDocument {
 
   # --- 1. Configuracao do .env (DOC e DOCX podem usar tipos diferentes) ---
   $envGroup = if ($extension -in @(".xls", ".xlsx", ".xlsm")) { "EXCEL" } else { "WORD" }
+  $officeKind = if ($envGroup -eq "EXCEL") { "Excel" } else { "Word" }
   $suffix = $extension.TrimStart(".").ToUpperInvariant()
 
   $datasetType = ([string][System.Environment]::GetEnvironmentVariable("DCA_TC_${envGroup}_${suffix}_DATASET_TYPE")).Trim()
@@ -913,10 +914,10 @@ function Import-DcaWordDocument {
   $revisionObject = $Revision.PSObject.BaseObject
   if ($null -eq $revisionObject) { $revisionObject = $Revision }
 
-  Write-Info "Importando o documento Word..."
+  Write-Info "Importando o documento $officeKind..."
 
   if ($Details) {
-    Write-Host "  Dados enviados ao ImportarOffice (Word):" -ForegroundColor Cyan
+    Write-Host "  Dados enviados ao ImportarOffice ($officeKind):" -ForegroundColor Cyan
     Write-Host "    Dataset ID:       '$DatasetName'" -ForegroundColor DarkGray
     Write-Host "    Dataset Revision: '$DatasetRevision'" -ForegroundColor DarkGray
     Write-Host "    Arquivo:          '$($wordFile.FullName)'" -ForegroundColor DarkGray
@@ -940,17 +941,18 @@ function Import-DcaWordDocument {
     throw "Falha no ImportarOffice para '$DatasetName': $($root.Message)"
   }
 
-  # O ImportarOffice pode mostrar erro em janela e retornar normalmente:
-  # confirma que um Dataset que nao e PDF foi anexado a revisao.
-  $wordDatasets = @(
+  $importResultText = ([string]$importResult).Trim()
+  if ($Details) { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
+  if ($importResultText -notmatch '(?i)^sim\b') {
+    throw "O ImportarOffice falhou ao criar o Dataset '$DatasetName' para '$($wordFile.Name)'. Tipo: '$datasetType'. Ferramenta: '$toolUsed'. Referencia: '$reference'. Retorno: '$importResultText'."
+  }
+
+  # Confirma que um Dataset que nao e PDF foi anexado a revisao.
+  $officeDatasets = @(
     Show-DcaTeamcenterRevisionDatasets -Revision $revisionObject |
       Where-Object { [string]$_.BusinessType -notmatch '(?i)^PDF$' -and [string]$_.TypeName -notmatch '(?i)\.PDF$' }
   )
-  if ($wordDatasets.Count -eq 0) { throw "O ImportarOffice nao anexou um Dataset Word para '$DatasetName'." }
-
-  $importResultText = ([string]$importResult).Trim()
-  if ($Details) { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
-  if ($importResultText -notmatch '(?i)^sim\b') { throw "O ImportarOffice nao criou o Dataset de '$DatasetName'. Retorno: '$importResultText'." }
+  if ($officeDatasets.Count -eq 0) { throw "O ImportarOffice informou sucesso, mas nao anexou um Dataset $officeKind para '$DatasetName'." }
 
   return $importResultText
 }

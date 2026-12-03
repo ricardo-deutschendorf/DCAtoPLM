@@ -169,6 +169,14 @@ function Find-DcaNdtPdfEntry {
   # 4. PESQUISAR PRIMEIRO PELO VAULT
   # ============================================================
 
+  # Ignora tudo que esta entre [ ], os espacos e maiusculas/minusculas.
+  # "775007-14B [FPI] [J-3]" e "775007-14B[MPI]" viram "775007-14B".
+  $normalize = {
+    param([string]$text)
+    ($text -replace '\[[^\]]*\]', '' -replace '\s+', '').ToUpperInvariant()
+  }
+  $codeKey = & $normalize $itemCodeClean
+
   $vault = Get-DcaVault
   $pdfCandidates = @()
 
@@ -176,56 +184,24 @@ function Find-DcaNdtPdfEntry {
 
     try {
 
-      $vaultEntries = @(
-        Search-DcaVaultPdfEntries `
-          -Vault $vault `
-          -SearchText (
-            "*{0}*" -f $itemCodeClean
-          )
-      )
-
       $pdfCandidates = @(
-        $vaultEntries |
+        Search-DcaVaultPdfEntries -Vault $vault -SearchText ("*{0}*" -f $itemCodeClean) |
           Where-Object {
-
-            $candidateBaseName = ([string]$_.BaseName).Trim()
             $candidateFullName = ([string]$_.FullName).Trim()
 
-            if ([string]::IsNullOrWhiteSpace($candidateFullName)) {
+            # Somente PDFs dentro de uma pasta "Folhas NDT PDF".
+            if ($candidateFullName -notmatch '(?i)[\\/]Folhas NDT PDF[\\/][^\\/]+\.pdf$') {
               return $false
             }
 
-            if ($candidateBaseName -ine $expectedPdfBaseName) {
-              return $false
-            }
-
-            $candidateFolderPath = [System.IO.Path]::GetDirectoryName(
-              $candidateFullName
-            )
-
-            if ([string]::IsNullOrWhiteSpace($candidateFolderPath)) {
-              return $false
-            }
-
-            $candidateFolderName = [System.IO.Path]::GetFileName(
-              $candidateFolderPath.TrimEnd(
-                [char[]]@(
-                  '\',
-                  '/'
-                )
-              )
-            )
-
-            return (
-              $candidateFolderName -ieq "Folhas NDT PDF"
-            )
+            # Codigo igual: "775023-12" nao pega "775023-12B".
+            return (& $normalize $_.BaseName) -eq $codeKey
           }
       )
     }
     catch {
 
       if ($Details) {
-
         Write-Warn (
           "A pesquisa do PDF NDT pelo Vault falhou: " +
           $_.Exception.Message +
@@ -241,79 +217,62 @@ function Find-DcaNdtPdfEntry {
   # 5. UTILIZAR O DISCO COMO ALTERNATIVA
   # ============================================================
 
-  if (
-    $pdfCandidates.Count -eq 0 -and
-    $ndtPdfFolderAvailableLocally
-  ) {
-
-    $diskFiles = @(
-      Get-ChildItem `
-        -LiteralPath $ndtPdfFolder `
-        -Filter "*.pdf" `
-        -File `
-        -Force `
-        -ErrorAction SilentlyContinue |
-        Where-Object {
-          $_.BaseName -ieq $expectedPdfBaseName
-        }
-    )
+  if ($pdfCandidates.Count -eq 0 -and $ndtPdfFolderAvailableLocally) {
 
     $pdfCandidates = @(
-      foreach ($diskFile in $diskFiles) {
-
-        [PSCustomObject]@{
-          Name = [string]$diskFile.Name
-          BaseName = [string]$diskFile.BaseName
-          FullName = [string]$diskFile.FullName
-          Extension = [string]$diskFile.Extension
-          DocumentType = "NDT"
-          TypeDisplayName = "DCA NDT"
-          IsNdtPdf = $true
-          FromVault = $false
+      Get-ChildItem -LiteralPath $ndtPdfFolder -Filter "*.pdf" -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { (& $normalize $_.BaseName) -eq $codeKey } |
+        ForEach-Object {
+          [PSCustomObject]@{
+            Name = [string]$_.Name
+            BaseName = [string]$_.BaseName
+            FullName = [string]$_.FullName
+            Extension = [string]$_.Extension
+            DocumentType = "NDT"
+            TypeDisplayName = "DCA NDT"
+            IsNdtPdf = $true
+            FromVault = $false
+          }
         }
-      }
     )
   }
 
   # ============================================================
-  # 6. VALIDAR A QUANTIDADE DE RESULTADOS
+  # 6. ESCOLHER O PDF
   # ============================================================
 
   if ($pdfCandidates.Count -eq 0) {
 
     throw (
-      "PDF correspondente da Folha NDT nao encontrado. " +
+      "PDF da Folha NDT nao encontrado para o codigo '$itemCodeClean'. " +
       "Desenho: '$drawingPath'. " +
-      "PDF esperado: '$expectedPdfName'. " +
       "Pasta pesquisada: '$ndtPdfFolder'."
     )
   }
 
   if ($pdfCandidates.Count -gt 1) {
 
-    $candidatePaths = @(
+    # Varios PDFs com o mesmo codigo: desempata pelo nome exato esperado.
+    $exactName = $expectedPdfBaseName -replace '\s+', ''
+    $exactMatches = @(
       $pdfCandidates |
-        ForEach-Object {
-          [string]$_.FullName
-        }
+        Where-Object { (([string]$_.BaseName) -replace '\s+', '') -ieq $exactName }
     )
 
-    throw (
-      "Foram encontrados varios PDFs para a Folha NDT " +
-      "'$itemCodeClean [$ndtSheetTypeClean] " +
-      "[$clientRevisionClean]': " +
-      ($candidatePaths -join " | ")
-    )
+    if ($exactMatches.Count -ne 1) {
+      throw (
+        "Varios PDFs encontrados para o codigo '$itemCodeClean': " +
+        (($pdfCandidates | ForEach-Object { [string]$_.FullName }) -join " | ")
+      )
+    }
+
+    $pdfCandidates = $exactMatches
   }
 
   $selectedPdfEntry = $pdfCandidates[0]
 
   if ($Details) {
-
-    Write-Success (
-      "PDF correspondente da Folha NDT localizado: " +
-      $selectedPdfEntry.FullName
-    )
+    Write-Success ("PDF da Folha NDT localizado: " + $selectedPdfEntry.FullName)
   }
 
   return $selectedPdfEntry
