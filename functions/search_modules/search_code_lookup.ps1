@@ -445,7 +445,6 @@ function Select-DcaPdfByCode {
       $entryFullName = [string]$pdfEntry.FullName
       $entryDocumentType = [string]$searchFolder.DocumentType
       $entryDisplayName = [string]$searchFolder.DisplayName
-      $entryExtension = [System.IO.Path]::GetExtension($entryFullName)
 
       # Quando a pesquisa do Vault ja classificou a entrada,
       # preserva o tipo especifico, por exemplo XXDA ou XXRE.
