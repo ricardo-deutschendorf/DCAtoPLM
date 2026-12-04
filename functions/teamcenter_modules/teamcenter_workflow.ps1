@@ -35,7 +35,7 @@ function Start-TeamcenterWorkflow {
 
     $revisionType = $Revision.GetType()
     if ($revisionType.FullName -notmatch '(?i)(ItemRevision|Revision)$') {
-        throw "O objeto recebido nao e uma revisao valida. Tipo recebido: '$($revisionType.FullName)'."
+        throw "O objeto recebido nao e uma revisao compativel com o workflow. Tipo recebido: '$($revisionType.FullName)'."
     }
 
     $workflowMethod = Get-TeamcenterMethod -MethodName "Start_Workflow" -ParameterCount 2
@@ -86,5 +86,28 @@ function Start-TeamcenterWorkflow {
         }
 
         throw "Falha ao iniciar o workflow '$template': $($rootException.Message)"
+    }
+}
+# Devolve os nomes dos status de liberacao de uma revisao ou Dataset.
+function Get-DcaReleaseStatusNames {
+    param([Parameter(Mandatory)]$ModelObject)
+
+    if ($null -ne $ModelObject.PSObject.BaseObject) { $ModelObject = $ModelObject.PSObject.BaseObject }
+
+    $null = @(Update-DcaModelObjectProperties -ModelObject $ModelObject -PropertyNames @("release_status_list"))
+
+    $getProperty = $ModelObject.GetType().GetMethods() |
+        Where-Object {
+            $_.Name -eq "GetProperty" -and $_.GetParameters().Count -eq 1 -and
+            $_.GetParameters()[0].ParameterType -eq [string]
+        } | Select-Object -First 1
+    if ($null -eq $getProperty) { throw "GetProperty(string) nao foi encontrado." }
+
+    $property = $getProperty.Invoke($ModelObject, @("release_status_list"))
+
+    foreach ($status in @($property.ModelObjectArrayValue)) {
+        if ($null -eq $status) { continue }
+        $null = @(Update-DcaModelObjectProperties -ModelObject $status -PropertyNames @("object_name"))
+        [string](Get-TeamcenterModelPropertyText -ModelObject $status -PropertyName "object_name")
     }
 }

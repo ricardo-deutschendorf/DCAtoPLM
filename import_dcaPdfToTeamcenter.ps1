@@ -2900,6 +2900,38 @@ function Invoke-DcaMain {
         )
       }
 
+      # XXRE: se a revisao ja esta aprovada, aprova tambem o Dataset.
+      $xxreHandled = $false
+
+      if ($document.DocumentType -eq "DatasetOnly") {
+
+        $revisionStatus = @(Get-DcaReleaseStatusNames -ModelObject $teamcenterRevision)
+        Write-Info "Status da revisao: $($revisionStatus -join ', ')"
+
+        if (@($revisionStatus -match '(?i)aprov|approv').Count -gt 0) {
+
+          $xxreHandled = $true
+
+          $xxre = Test-DcaTeamcenterDatasetExists `
+            -Revision $teamcenterRevision `
+            -DatasetName $datasetName
+
+          if (-not $xxre.Exists) { throw "Dataset '$datasetName' nao localizado para aprovacao." }
+
+          if (@(Get-DcaReleaseStatusNames -ModelObject $xxre.Dataset).Count -gt 0) {
+            Write-Info "O Dataset '$datasetName' ja possui status. Workflow nao iniciado."
+          }
+          else {
+            $template = ([string]$env:DCA_TC_APPROVED_WORKFLOW).Trim()
+            if ($template -eq "") { throw "DCA_TC_APPROVED_WORKFLOW nao configurado no .env." }
+
+            Start-TeamcenterWorkflow -WorkflowTemplate $template -Revision $teamcenterRevision
+            $workflowStarted = $true
+            Write-Success "Workflow de aprovacao solicitado para a revisao do Dataset '$datasetName'."
+          }
+        }
+      }
+
       # ==================================================
       # F. Iniciar o workflow quando aplicavel
       # ==================================================
@@ -2949,7 +2981,8 @@ function Invoke-DcaMain {
 
       if (
         $newContentImported -and
-        $isApprovedState
+        $isApprovedState -and
+        -not $xxreHandled
       ) {
         $workflowTemplate =
         [string]$env:DCA_TC_APPROVED_WORKFLOW
@@ -2958,7 +2991,10 @@ function Invoke-DcaMain {
         "aprovacao"
       }
 
-      if ($null -eq $workflowLabel) {
+      if ($xxreHandled) {
+        # Ja tratado no bloco do XXRE.
+      }
+      elseif ($null -eq $workflowLabel) {
 
         if (
           [string]::IsNullOrWhiteSpace(
@@ -3264,6 +3300,11 @@ function Invoke-DcaMain {
     if ($importLocations.ContainsKey($locationKey)) {
       $revision = [string]$importLocations[$locationKey].RevisionId
     }
+
+    $status =
+    if ($result.WorkflowStarted) { "OK  aprovacao" }
+    elseif ($result.DatasetAlreadyExists -and -not $result.NdtDrawingImported) { "Ja existia" }
+    else { "OK" }
 
     $line = "  {0,-18} Rev {1,-8}" -f $result.ItemCode, $revision
 

@@ -539,8 +539,11 @@ Aplicável a `FP - XXRE Dimensional`.
 2. Localizar a revisão esperada.
 3. Validar o destino.
 4. Importar somente o PDF.
+5. Se o Dataset PDF ainda não tiver status e a revisão já estiver aprovada,
+   solicitar o workflow de aprovação para a revisão `ItemRevision` que contém
+   o Dataset. O workflow não é iniciado diretamente no objeto PDF.
 
-Não cria Item nem revisão e não solicita workflow.
+Não cria Item nem revisão.
 
 ### `RecoverExisting`
 

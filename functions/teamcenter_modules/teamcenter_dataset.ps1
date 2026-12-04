@@ -381,17 +381,20 @@ function Import-DcaNdtDrawing {
     if ([string]::IsNullOrWhiteSpace([string]$pair[1])) { throw "$($pair[0]) nao esta configurado no .env." }
   }
 
-  # --- 2. Garantir o SLDDRW localmente (download do Vault se preciso) ---
+  # --- 2. Comparar o cache local com a versao mais recente do Vault ---
   $drawingSourcePath = ([string]$DrawingEntry.FullName).Trim()
   $drawingPath = $null
+  $localDrawingExists = Test-Path -LiteralPath $drawingSourcePath -PathType Leaf
+  $localDrawingHash = $null
 
-  if (Test-Path -LiteralPath $drawingSourcePath -PathType Leaf) { $drawingPath = $drawingSourcePath }
-  else {
-    Write-Info "Baixando o desenho NDT do Vault..."
+  if ($localDrawingExists) {
+    $localDrawingHash = (Get-FileHash -LiteralPath $drawingSourcePath -Algorithm SHA256 -ErrorAction Stop).Hash
+  }
 
-    $vault = Get-DcaVault
-    if ($null -eq $vault) { throw "Nao foi possivel obter a conexao com o Vault para baixar o desenho NDT." }
+  $vault = Get-DcaVault
 
+  if ($null -ne $vault) {
+    Write-Info "Consultando a versao mais recente do desenho NDT no Vault..."
     $parentFolder = $null
     $pdmFile = $vault.GetFileFromPath($drawingSourcePath, [ref]$parentFolder)
 
@@ -401,12 +404,48 @@ function Import-DcaNdtDrawing {
     $fileVersion = 0
     $folderId = $parentFolder.ID
 
-    # Versao 0 baixa a versao mais recente do arquivo.
+    # Versao 0 solicita a versao mais recente e atualiza o cache local.
     $pdmFile.GetFileCopy(0, [ref]$fileVersion, [ref]$folderId, 0, "")
 
     $drawingPath = [string]$pdmFile.GetLocalPath($parentFolder.ID)
 
-    if ($Details) { Write-Info "Desenho baixado na versao ${fileVersion}: $drawingPath" }
+    if ([string]::IsNullOrWhiteSpace($drawingPath) -or -not (Test-Path -LiteralPath $drawingPath -PathType Leaf)) {
+      throw "O desenho NDT nao ficou disponivel no cache apos consulta ao Vault: '$drawingPath'."
+    }
+
+    $vaultDrawingHash = (Get-FileHash -LiteralPath $drawingPath -Algorithm SHA256 -ErrorAction Stop).Hash
+
+    if ($Details) {
+      Write-Host "  Conferencia do desenho SLDDRW:" -ForegroundColor Cyan
+      Write-Host ("    Cache local antes da consulta: {0}" -f $(if ($localDrawingExists) { "encontrado" } else { "nao encontrado" })) -ForegroundColor DarkGray
+      Write-Host "    Versao retornada pelo Vault:   '$fileVersion'" -ForegroundColor DarkGray
+      if ($localDrawingHash) {
+        Write-Host "    SHA256 antes da consulta:       '$localDrawingHash'" -ForegroundColor DarkGray
+        Write-Host "    SHA256 da versao do Vault:      '$vaultDrawingHash'" -ForegroundColor DarkGray
+        if ($localDrawingHash -eq $vaultDrawingHash) {
+          Write-Host "    Comparacao: conteudo identico; o cache ja correspondia a versao do Vault." -ForegroundColor Green
+        }
+        else {
+          Write-Host "    Comparacao: conteudo diferente; a versao do Vault foi disponibilizada e sera usada." -ForegroundColor Yellow
+        }
+      }
+      else {
+        Write-Host "    SHA256 da versao do Vault:      '$vaultDrawingHash'" -ForegroundColor DarkGray
+        Write-Host "    Comparacao: sem copia local anterior; a versao do Vault sera usada." -ForegroundColor Green
+      }
+      Write-Host "    Arquivo usado:                  '$drawingPath'" -ForegroundColor DarkGray
+    }
+  }
+  elseif ($localDrawingExists) {
+    $drawingPath = $drawingSourcePath
+    if ($Details) {
+      Write-Warn "O Vault nao esta disponivel; usando o SLDDRW do cache local sem comparacao com a versao mais recente."
+      Write-Host "    Arquivo usado: '$drawingPath'" -ForegroundColor DarkGray
+      Write-Host "    SHA256 local:   '$localDrawingHash'" -ForegroundColor DarkGray
+    }
+  }
+  else {
+    throw "Nao foi possivel obter a conexao com o Vault e o desenho NDT nao existe no cache local: '$drawingSourcePath'."
   }
 
   if ([string]::IsNullOrWhiteSpace($drawingPath) -or -not (Test-Path -LiteralPath $drawingPath -PathType Leaf)) {
