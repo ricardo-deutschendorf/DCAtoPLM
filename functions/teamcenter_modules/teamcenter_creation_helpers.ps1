@@ -185,23 +185,16 @@ if ($DocumentType -eq "NDT") {
   }
 }
 
-# --- 7. Norma Externa: a revisao documental (ex.: REV-U) fica separada do item_revision_id,
-#        que precisa ter exatamente 3 digitos (padrao 001, ajustavel no .env) ---
+# --- 7. Norma Externa: a revisao documental tambem e usada como item_revision_id. ---
 if ($DocumentType -eq "NormaExterna") {
   $standardRevision = ([string]$ClientRevision).Trim().ToUpperInvariant()
 
   if ($standardRevision -eq "") { throw "A revisao da Norma Externa ficou vazia." }
   if ($standardRevision -notmatch '^[A-Z0-9.-]{1,20}$') { throw "A revisao da Norma Externa possui formato invalido: '$standardRevision'." }
 
-  $revisionId = ([string]$env:DCA_TC_STANDARD_INITIAL_REVISION).Trim()
-  if ($revisionId -eq "") { $revisionId = "001" }
-  if ($revisionId -notmatch '^[0-9]{3}$') {
-    throw "DCA_TC_STANDARD_INITIAL_REVISION possui valor invalido: '$revisionId'. Era esperado exatamente tres numeros, por exemplo 001."
-  }
-
   if ($Details) {
     Write-Host "  Revisao documental da Norma Externa: [$standardRevision]" -ForegroundColor DarkGray
-    Write-Host "  Revision ID usado no Teamcenter: [$revisionId]" -ForegroundColor Cyan
+    Write-Host "  Revision ID usado no Teamcenter: [$standardRevision]" -ForegroundColor Cyan
   }
 
   return [PSCustomObject]@{
@@ -210,7 +203,7 @@ if ($DocumentType -eq "NormaExterna") {
     RevisionType = $revisionType
     ClientProperty = $clientProperty
     ClientValue = $clientValue
-    TeamcenterRevisionId = $revisionId
+    TeamcenterRevisionId = $standardRevision
     DocumentRevision = $standardRevision
     RevisionProperties = @{}
   }

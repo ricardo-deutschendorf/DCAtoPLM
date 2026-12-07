@@ -119,12 +119,13 @@ function Search-DcaVaultEntriesByCardCode {
   param(
     [Parameter(Mandatory)][ValidateNotNull()]$Vault,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SearchText,
-    [Parameter(Mandatory)][string[]]$VariableNames
+    [Parameter(Mandatory)][string[]]$VariableNames,
+    [switch]$Exact
   )
 
   # * e ? viram curingas SQL; sem curinga, a pesquisa e parcial.
   $likeText = ($SearchText.Trim() -replace '\*', '%' -replace '\?', '_')
-  if ($likeText -notmatch '%') { $likeText = "%$likeText%" }
+  if (-not $Exact -and $likeText -notmatch '%') { $likeText = "%$likeText%" }
 
   $allowedExtensions = @(".pdf", ".doc", ".docx", ".xls", ".xlsx", ".slddrw")
   $excludedFolders = @(
@@ -153,10 +154,10 @@ function Search-DcaVaultEntriesByCardCode {
         $extension = [System.IO.Path]::GetExtension($fullName)
 
         $skip = (-not $fullName) -or
-          ($allowedExtensions -notcontains $extension.ToLowerInvariant()) -or
-          # SLDDRW so interessa dentro de "Folhas NDT".
-          ($extension -ieq ".slddrw" -and -not (Test-DcaPathSegment $fullName "Folhas NDT")) -or
-          (@($excludedFolders | Where-Object { Test-DcaPathSegment $fullName $_ }).Count -gt 0)
+        ($allowedExtensions -notcontains $extension.ToLowerInvariant()) -or
+        # SLDDRW so interessa dentro de "Folhas NDT".
+        ($extension -ieq ".slddrw" -and -not (Test-DcaPathSegment $fullName "Folhas NDT")) -or
+        (@($excludedFolders | Where-Object { Test-DcaPathSegment $fullName $_ }).Count -gt 0)
 
         if (-not $skip -and $knownPaths.Add($fullName)) {
           $found++
@@ -196,6 +197,30 @@ function Get-DcaCardCodeVariableNames {
   )
 }
 
+# Confere o valor REAL da variavel do cartao que gerou o resultado.
+function Test-DcaCardCodeValueMatch {
+  param($Entry, [string]$SearchText, [bool]$UsesWildcard)
+
+  $variableName = ([string]$Entry.MatchedVariable).Trim()
+  if (-not $variableName) { return $false }
+
+  $value = ([string](Get-DcaPdmVariableValue -Entry $Entry -VariableNames @($variableName))).Trim()
+  if (-not $value) { return $false }
+
+  if ($UsesWildcard) { return ($value -like $SearchText) }
+  return ($value -ieq $SearchText)
+}
+
+# Codigo de Word de XXDA/XXRE: "DCARE-007 RELATORIO..." -> "DCARE-007".
+function Get-DcaWordCodeFromBaseName {
+  param([string]$BaseName)
+
+  if (([string]$BaseName).Trim() -match '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)') {
+    return ("{0}-{1}" -f $Matches["Code"], $Matches["Number"]).ToUpperInvariant()
+  }
+  return $null
+}
+
 function Select-DcaPdfByCode {
   param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FolderPath,
@@ -211,8 +236,9 @@ function Select-DcaPdfByCode {
   $searchText = $Code.Trim()
   if (-not $searchText) { throw "O codigo de pesquisa ficou vazio." }
 
-  # Pesquisa parcial: sem curinga, envolve o termo por asteriscos.
-  $searchPattern = if ($searchText -match '[*?]') { $searchText } else { "*$searchText*" }
+  # Sem curinga: busca EXATA pelo codigo. Com * ou ?: busca por curinga.
+  $usesWildcard = [bool]($searchText -match '[*?]')
+  $searchPattern = $searchText
 
   Write-AnimatedLine ""
   Write-Info "Pesquisando todas as correspondencias de: [$searchText]"
@@ -302,7 +328,6 @@ function Select-DcaPdfByCode {
     )
   }
 
- 
   # --- 4. API do PDM primeiro (nome do arquivo + variaveis do cartao) ---
   $matchingFiles = [System.Collections.Generic.List[object]]::new()
   $knownPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -320,7 +345,7 @@ function Select-DcaPdfByCode {
       try {
         $cardEntries = @(
           Search-DcaVaultEntriesByCardCode -Vault $vault -SearchText $searchPattern `
-            -VariableNames (Get-DcaCardCodeVariableNames)
+            -VariableNames (Get-DcaCardCodeVariableNames) -Exact:(-not $usesWildcard)
         )
       }
       catch {
@@ -335,6 +360,8 @@ function Select-DcaPdfByCode {
         if ($mergedPaths.Add([string]$entry.FullName)) { $merged.Add($entry) }
       }
       foreach ($entry in $cardEntries) {
+        # O Vault pode devolver arquivos sem o codigo no cartao: confere o valor real.
+        if (-not (Test-DcaCardCodeValueMatch -Entry $entry -SearchText $searchPattern -UsesWildcard $usesWildcard)) { continue }
         $null = $cardMatchedPaths.Add([string]$entry.FullName)
         if ($mergedPaths.Add([string]$entry.FullName)) { $merged.Add($entry) }
       }
@@ -342,10 +369,6 @@ function Select-DcaPdfByCode {
       $apiEntries = @($merged)
       Write-Info "Resultados retornados pelo Vault: $($apiEntries.Count) (nome: $($nameEntries.Count), cartao: $($cardEntries.Count))"
 
-      if ($apiEntries.Count -eq 0) {
-        Write-Warn "A API do PDM nao retornou resultados. A pesquisa sera repetida nos arquivos locais."
-        $apiEntries = $null
-      }
     }
     catch {
       Write-Warn "A busca pela API do PDM falhou: $($_.Exception.Message) Usando o sistema de arquivos."
@@ -471,12 +494,19 @@ function Select-DcaPdfByCode {
 
       $parsedName = ConvertFrom-PdfFileName -BaseName $pdfEntry.BaseName -DocumentType $entryDocumentType
 
-      # Achado pelo cartao ja corresponde ao codigo; os demais passam pela comparacao do nome.
+      # Word de XXDA/XXRE: o codigo e so o inicio do nome do arquivo.
+      $codeToCompare = [string]$parsedName.SourceCode
+      if (-not [string]::IsNullOrWhiteSpace([string](Get-DcaWordCategoryFromPath -Path $entryFullName))) {
+        $wordCode = Get-DcaWordCodeFromBaseName -BaseName $pdfEntry.BaseName
+        if ($wordCode) { $codeToCompare = $wordCode }
+      }
+
       $isMatch = $cardMatchedPaths.Contains($entryFullName) -or (
         Test-DcaCodeMatch `
-          -BaseName $pdfEntry.BaseName -ParsedCode $parsedName.SourceCode `
-          -Pattern $searchPattern -UsesWildcard $true
+          -BaseName $pdfEntry.BaseName -ParsedCode $codeToCompare `
+          -Pattern $searchPattern -UsesWildcard $usesWildcard
       )
+
       if (-not $isMatch) { continue }
 
       # Um resultado por caminho completo.
@@ -520,8 +550,7 @@ function Select-DcaPdfByCode {
   }
 
   [int]$matchCount = $matchingFiles.Count
-  if ($matchCount -eq 0) { throw "Nenhum documento foi encontrado para a pesquisa '$searchPattern'." }
-
+  if ($matchCount -eq 0) { return @() }
   # Numeros (a partir de 1) dos resultados ja escolhidos em pesquisas anteriores.
   $previousNumbers = [System.Collections.Generic.HashSet[int]]::new()
   if ($null -ne $PreviouslySelectedPaths) {

@@ -344,6 +344,9 @@ $requiredFunctions =
   "Find-DcaTeamcenterItemRevision",
   "Find-DcaProcessRevisionByCode",
   "Find-DcaNdtRevisionsByCode",
+  "Get-DcaTargetFolderInfo",
+  "Get-DcaTeamcenterFolder",
+  "Add-DcaObjectToFolder",
   "Get-TeamcenterDataManagementService",
   "Get-TeamcenterServiceErrors",
   "Get-DcaClientRevisionInfo",
@@ -875,83 +878,115 @@ function Invoke-DcaMain {
         $currentSearchCode =
         [string]$requestedCodes[$searchIndex]
 
-        Write-Host ""
+        $searchResolved = $false
 
-        Write-Host (
-          "Preparando pesquisa " +
-          "[$($searchIndex + 1)/$($requestedCodes.Count)]: " +
-          "$currentSearchCode"
-        ) -ForegroundColor Cyan
+        # Repete a pesquisa SOMENTE deste item ate encontrar algum
+        # documento ou o usuario pular para o proximo (Enter vazio).
+        while (-not $searchResolved) {
 
-        try {
-          $folderSearchMode =
-          Get-DcaFolderSearchMode `
-            -SearchText $currentSearchCode
+          Write-Host ""
 
-          if ($folderSearchMode.IsFolderSearch) {
+          Write-Host (
+            "Preparando pesquisa " +
+            "[$($searchIndex + 1)/$($requestedCodes.Count)]: " +
+            "$currentSearchCode"
+          ) -ForegroundColor Cyan
 
-            $selectedPdfs =
-            @(
-              Select-DcaPdfsByFolder `
-                -FolderPath $rootPath `
-                -FolderSearch $currentSearchCode `
-                -ListFolderItems:$folderSearchMode.ListFolderItems
-            )
-          }
-          else {
+          $selectedPdfs = @()
 
-            $searchOutputs =
-            @(
-              Select-DcaPdfByCode `
-                -FolderPath $rootPath `
-                -Code $currentSearchCode `
-                -PreviouslySelectedPaths $selectedDocumentPaths
-            )
+          try {
+            $folderSearchMode =
+            Get-DcaFolderSearchMode `
+              -SearchText $currentSearchCode
 
-            $selectedPdfs =
-            @(
-              $searchOutputs |
-                Where-Object {
+            if ($folderSearchMode.IsFolderSearch) {
 
-                if ($null -eq $_) {
-                  return $false
+              $selectedPdfs =
+              @(
+                Select-DcaPdfsByFolder `
+                  -FolderPath $rootPath `
+                  -FolderSearch $currentSearchCode `
+                  -ListFolderItems:$folderSearchMode.ListFolderItems
+              )
+            }
+            else {
+
+              $searchOutputs =
+              @(
+                Select-DcaPdfByCode `
+                  -FolderPath $rootPath `
+                  -Code $currentSearchCode `
+                  -PreviouslySelectedPaths $selectedDocumentPaths
+              )
+
+              $selectedPdfs =
+              @(
+                $searchOutputs |
+                  Where-Object {
+                  if ($null -eq $_) { return $false }
+
+                  if (
+                    -not $_.PSObject.Properties["File"] -or
+                    $null -eq $_.File
+                  ) {
+                    return $false
+                  }
+
+                  -not [string]::IsNullOrWhiteSpace(
+                    ([string]$_.File.FullName).Trim()
+                  )
                 }
+              )
 
-                if (
-                  -not $_.PSObject.Properties["File"] -or
-                  $null -eq $_.File
-                ) {
-                  return $false
-                }
+              if ($Details) {
+                Write-Host (
+                  "  Saidas totais da pesquisa: " +
+                  $searchOutputs.Count
+                ) -ForegroundColor DarkGray
 
-                $candidatePath =
-                ([string]$_.File.FullName).Trim()
-
-                -not [string]::IsNullOrWhiteSpace(
-                  $candidatePath
-                )
+                Write-Host (
+                  "  Documentos validos da pesquisa: " +
+                  $selectedPdfs.Count
+                ) -ForegroundColor DarkGray
               }
-            )
-
-            if ($Details) {
-
-              Write-Host (
-                "  Saidas totais da pesquisa: " +
-                $searchOutputs.Count
-              ) -ForegroundColor DarkGray
-
-              Write-Host (
-                "  Documentos validos da pesquisa: " +
-                $selectedPdfs.Count
-              ) -ForegroundColor DarkGray
             }
           }
+          catch {
+            Write-Warn (
+              "Falha na pesquisa '$currentSearchCode': " +
+              $_.Exception.Message
+            )
+
+            $selectedPdfs = @()
+          }
+
+          # Nada encontrado ou nada selecionado: avisa em destaque e
+          # pede outra pesquisa apenas para este item.
           if ($selectedPdfs.Count -eq 0) {
 
-            throw (
-              "Nenhum documento foi selecionado para a pesquisa " +
-              "'$currentSearchCode'."
+            Write-Host ""
+
+            Write-Host (
+              "  NADA FOI ENCONTRADO para '$currentSearchCode'. "
+            ) -ForegroundColor White -BackgroundColor Red
+
+            Write-Host ""
+
+            $retrySearchText =
+            Read-Host (
+              "Digite outra pesquisa para este item " +
+              "ou pressione Enter para seguir para o proximo"
             )
+
+            if ([string]::IsNullOrWhiteSpace($retrySearchText)) {
+              # Enter vazio: segue para o proximo item da lista.
+              $searchResolved = $true
+            }
+            else {
+              $currentSearchCode = $retrySearchText.Trim()
+            }
+
+            continue
           }
 
           foreach ($selectedPdf in $selectedPdfs) {
@@ -963,21 +998,13 @@ function Invoke-DcaMain {
             $selectedPath =
             [string]$selectedPdf.File.FullName
 
-            if (
-              [string]::IsNullOrWhiteSpace(
-                $selectedPath
-              )
-            ) {
-
-              Write-Warn (
-                "O resultado selecionado nao possui caminho."
-              )
-
+            if ([string]::IsNullOrWhiteSpace($selectedPath)) {
+              Write-Warn "O resultado selecionado nao possui caminho."
               continue
             }
 
             if (-not $selectedDocumentPaths.Add($selectedPath)) {
-
+              
               Write-Warn (
                 "O documento ja foi adicionado ao lote e sera ignorado: " +
                 $selectedPath
@@ -992,12 +1019,8 @@ function Invoke-DcaMain {
               }
             )
           }
-        }
-        catch {
-          Write-Warn (
-            "Falha na pesquisa '$currentSearchCode': " +
-            $_.Exception.Message
-          )
+
+          $searchResolved = $true
         }
       }
     }
@@ -1140,7 +1163,7 @@ function Invoke-DcaMain {
       # O prefixo pode conter letras ou numeros.
       if (
         $wordBaseName -match
-        '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)(?:\s+-?\s*(?<Title>.+))?$'
+        '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)(?:\s+[-\u2013\u2014]?\s*(?<Title>.+))?$'
       ) {
 
         $parsedWordCode =
@@ -1151,7 +1174,7 @@ function Invoke-DcaMain {
         ).ToUpperInvariant()
 
         $parsedWordTitle =
-        ([string]$Matches["Title"]).Trim()
+        ([string]$Matches["Title"]).Trim().TrimEnd('.', ' ')
 
         $itemCodeFromFile =
         $parsedWordCode
@@ -1307,10 +1330,7 @@ function Invoke-DcaMain {
     }
 
     if (
-      $documentType -in @(
-        "Processo",
-        "NDT"
-      ) -and
+      $documentType -notin @("DatasetOnly", "XXDA", "XXRE") -and
       -not $retryMode
     ) {
 
@@ -1865,11 +1885,7 @@ function Invoke-DcaMain {
     # ==========================================================
     #
     # ClientRevision representa a revisao documental do PDF.
-    # Alguns tipos utilizam outro item_revision_id no Teamcenter.
-    #
-    # Para Norma Externa, por exemplo:
-    #   - revisao documental do Dataset: 07-1998;
-    #   - item_revision_id no Teamcenter: 001.
+    # Para Norma Externa, ela tambem e usada como item_revision_id.
     $expectedRevisionType = ""
     $lookupTypeConfiguration = $null
 
@@ -2160,7 +2176,7 @@ function Invoke-DcaMain {
   @(
     $preparedDocuments |
       Where-Object {
-      $_.DocumentType -eq "Processo" -and
+      $_.DocumentType -notin @("DatasetOnly", "XXDA", "XXRE") -and
       $_.RequestedMode -eq "CreateItem"
     }
   )
@@ -3258,7 +3274,7 @@ function Invoke-DcaMain {
     }
   }
 
-   # NDTs sem Processo ou com falha no vinculo, marcados no resumo.
+  # NDTs sem Processo ou com falha no vinculo, marcados no resumo.
   $linkNotes =
   [System.Collections.Generic.Dictionary[string, string]]::new(
     [System.StringComparer]::OrdinalIgnoreCase
@@ -3286,7 +3302,7 @@ function Invoke-DcaMain {
   # 8. RESUMO FINAL
   # ============================================================
 
-   Write-Section `
+  Write-Section `
     -Title "Resumo da importacao (Teamcenter de $($script:TeamcenterEnvironment))"
 
   Write-AnimatedLine ""
@@ -3300,11 +3316,6 @@ function Invoke-DcaMain {
     if ($importLocations.ContainsKey($locationKey)) {
       $revision = [string]$importLocations[$locationKey].RevisionId
     }
-
-    $status =
-    if ($result.WorkflowStarted) { "OK  aprovacao" }
-    elseif ($result.DatasetAlreadyExists -and -not $result.NdtDrawingImported) { "Ja existia" }
-    else { "OK" }
 
     $line = "  {0,-18} Rev {1,-8}" -f $result.ItemCode, $revision
 
@@ -3332,6 +3343,7 @@ function Invoke-DcaMain {
       Show-DcaNdtImportLocation -Location $importLocations[$locationKey]
     }
   }
+
   $successCount =
   @(
     $batchResults |
@@ -3457,11 +3469,11 @@ function Invoke-DcaMain {
       "  Resumo total do tempo:"
     ) -ForegroundColor Cyan
 
-        Write-Host (
+    Write-Host (
       "    Busca ate iniciar importacao: {0,7:N2} s" -f
       $searchPreparationSeconds
     ) -ForegroundColor Yellow
-    
+
     # ==========================================================
     # TEMPOS ACUMULADOS DAS PESQUISAS DE PASTA
     # ==========================================================

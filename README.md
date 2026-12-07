@@ -260,7 +260,6 @@ Cada ambiente também pode configurar propriedades e valores de cliente.
 Variáveis compartilhadas adicionais:
 
 ```ini
-DCA_TC_STANDARD_INITIAL_REVISION=001
 DCA_TC_DATASET_COMPANY=Empresa
 DCA_TC_INTEGER_PROPERTIES=propriedade1;propriedade2
 DCA_TC_APPROVED_WORKFLOW=NOME_DO_TEMPLATE
@@ -269,6 +268,9 @@ DCA_TC_OBSOLETE_WORKFLOW=NOME_DO_TEMPLATE_OBSOLETO
 
 `DCA_TC_INTEGER_PROPERTIES` aceita nomes separados por ponto e vírgula, vírgula
 ou barra vertical. Use vazio ou `none` quando nenhuma propriedade for inteira.
+
+Para `NormaExterna`, a revisão do cartão PDM é usada tanto como revisão do
+documento quanto como `item_revision_id` no Teamcenter.
 
 ### Variáveis dos cartões PDM
 

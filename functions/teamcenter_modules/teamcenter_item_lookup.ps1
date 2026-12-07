@@ -308,19 +308,19 @@ function Find-DcaTeamcenterItemBySavedQuery {
     throw "O tipo QueryInput aceito por ExecuteSavedQueries nao foi identificado."
   }
 
-  $input = [System.Activator]::CreateInstance($inputType)
-  if ($null -eq $input) { throw "Nao foi possivel criar QueryInput." }
+  $queryInput = [System.Activator]::CreateInstance($inputType)
+  if ($null -eq $queryInput) { throw "Nao foi possivel criar QueryInput." }
 
-  $input.Query = $savedQuery.Query
-  $input.Entries = [string[]]@("Item ID")
-  $input.Values = [string[]]@($itemCodeClean)
-  $input.MaxNumToReturn = 50
-  $input.LimitList = $null
-  $input.ClientId = "DcaExistingItemLookup"
-  $input.RequestId = "DcaExistingItemLookup_$([guid]::NewGuid().ToString('N'))"
+  $queryInput.Query = $savedQuery.Query
+  $queryInput.Entries = [string[]]@("Item ID")
+  $queryInput.Values = [string[]]@($itemCodeClean)
+  $queryInput.MaxNumToReturn = 50
+  $queryInput.LimitList = $null
+  $queryInput.ClientId = "DcaExistingItemLookup"
+  $queryInput.RequestId = "DcaExistingItemLookup_$([guid]::NewGuid().ToString('N'))"
 
   $inputArray = [System.Array]::CreateInstance($inputType, 1)
-  $inputArray.SetValue($input, 0)
+  $inputArray.SetValue($queryInput, 0)
 
   if ($Details) {
     Write-Host "  Executando saved query Item_Name_or_ID:" -ForegroundColor Cyan
@@ -371,7 +371,7 @@ function Find-DcaTeamcenterItemBySavedQuery {
     throw "O tipo de objeto de GetProperties nao foi identificado."
   }
 
-  $matches = [System.Collections.Generic.List[object]]::new()
+  $itemMatches = [System.Collections.Generic.List[object]]::new()
   $plainObjectMethod = $null
 
   foreach ($objectUid in $objectUids) {
@@ -421,7 +421,7 @@ function Find-DcaTeamcenterItemBySavedQuery {
     }
 
     if ($foundCode -ieq $itemCodeClean) {
-      $matches.Add([PSCustomObject]@{
+      $itemMatches.Add([PSCustomObject]@{
           ItemCode = [string]$foundCode
           ItemName = [string]$foundName
           ItemType = $item.GetType().Name
@@ -434,7 +434,7 @@ function Find-DcaTeamcenterItemBySavedQuery {
     }
   }
 
-  return $matches.ToArray()
+  return $itemMatches.ToArray()
 }
 
 # Converte os Items da Saved Query em destinos com revisao identificada.
@@ -914,4 +914,192 @@ function Find-DcaTeamcenterItemRevision {
     -FoundRevision $foundRevision `
     -Item $item `
     -Revision $revision
+}
+# ============================================================
+# PASTA DE DESTINO (TEMPORARIO)
+# ============================================================
+# Define em qual pasta da arvore DCA o item novo sera criado.
+# Tudo o que nao tiver pasta propria cai em Programas.
+function Get-DcaTargetFolderInfo {
+  param([Parameter(Mandatory)][string]$DocumentType)
+
+  switch ($DocumentType) {
+    "Original"     { $name = "Desenho Original";    $key = "DESENHO_ORIGINAL" }
+    "NormaExterna" { $name = "Normas";              $key = "NORMAS" }
+    "Processo"     { $name = "Desenho de Processo"; $key = "DESENHO_PROCESSO" }
+    "NDT"          { $name = "NDT";                 $key = "NDT" }
+    default        { $name = "Programas";           $key = "PROGRAMAS" }
+  }
+
+  [PSCustomObject]@{ Name = $name; EnvKey = $key }
+}
+
+# Localiza o objeto da pasta. Ordem: UID do .env > saved query por nome.
+# Chamada ANTES do CreateObjects: se a pasta nao for achada, nada e criado.
+function Get-DcaTeamcenterFolder {
+  param([Parameter(Mandatory)]$FolderInfo)
+
+  if ($null -eq $script:DcaTargetFolderCache) { $script:DcaTargetFolderCache = @{} }
+
+  $cacheKey = "{0}|{1}" -f $script:TeamcenterEnvironment, $FolderInfo.EnvKey
+  if ($script:DcaTargetFolderCache.ContainsKey($cacheKey)) {
+    return $script:DcaTargetFolderCache[$cacheKey]
+  }
+
+  $dataService = Get-TeamcenterDataManagementService
+  $loadObjects = Get-DcaTeamcenterObjectMethod -Object $dataService -Name "LoadObjects" -ParameterCount 1
+  if ($null -eq $loadObjects) { throw "DataManagementService.LoadObjects nao foi encontrado." }
+
+  $loadByUid = {
+    param([string]$uid)
+    $serviceData = $loadObjects.Invoke($dataService, [object[]]@(,[string[]]@($uid)))
+    if ($null -eq $serviceData) { return $null }
+    $plain = Get-DcaTeamcenterObjectMethod -Object $serviceData -Name "GetPlainObject" -ParameterCount 1
+    if ($null -eq $plain) { throw "ServiceData.GetPlainObject nao foi encontrado." }
+    Get-DcaTeamcenterBaseObject ($plain.Invoke($serviceData, @([int]0)))
+  }
+
+  $envPrefix = if ($script:TeamcenterEnvironment -eq "Processo") { "PROCESS" } else { "TEST" }
+  $folder = $null
+
+  # --- 1. UID configurado no .env (caminho mais seguro) ---
+  $uidVariable = "DCA_TC_${envPrefix}_FOLDER_UID_$($FolderInfo.EnvKey)"
+  $configuredUid = ([string][System.Environment]::GetEnvironmentVariable($uidVariable)).Trim()
+
+  if ($configuredUid -ne "") {
+    $folder = & $loadByUid $configuredUid
+    if ($null -eq $folder) { throw "A pasta '$($FolderInfo.Name)' nao foi carregada com o UID de $uidVariable." }
+  }
+  else {
+    # --- 2. Saved query por nome ---
+    $queryName = ([string]$env:DCA_TC_FOLDER_QUERY).Trim()
+    if ($queryName -eq "") { $queryName = "General..." }
+
+    $connection = Get-TeamcenterConnection
+    $queryAssembly = $script:TeamcenterQueryAssemblies |
+      Where-Object { [System.IO.Path]::GetFileName([string]$_.Location) -ieq "TcSoaQueryStrong.dll" } |
+      Select-Object -First 1
+    if ($null -eq $queryAssembly) { throw "TcSoaQueryStrong.dll nao esta carregada." }
+
+    $serviceType = $queryAssembly.GetType("Teamcenter.Services.Strong.Query.SavedQueryService", $false, $false)
+    $getService = $serviceType.GetMethods() | Where-Object { $_.Name -eq "getService" -and $_.GetParameters().Count -eq 1 } | Select-Object -First 1
+    $service = $getService.Invoke($null, @($connection))
+
+    $getQueries = $serviceType.GetMethods() | Where-Object { $_.Name -eq "GetSavedQueries" -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
+    $queries = $getQueries.Invoke($service, @())
+    $savedQuery = $queries.Queries | Where-Object { $_.Name -eq $queryName } | Select-Object -First 1
+    if ($null -eq $savedQuery) {
+      throw "A saved query '$queryName' nao foi encontrada. Ajuste DCA_TC_FOLDER_QUERY ou informe o UID em $uidVariable."
+    }
+
+    $execute = $serviceType.GetMethods() | Where-Object {
+      if ($_.Name -ne "ExecuteSavedQueries" -or $_.GetParameters().Count -ne 1) { return $false }
+      $t = $_.GetParameters()[0].ParameterType
+      $t.IsArray -and $t.GetElementType().FullName -eq "Teamcenter.Services.Strong.Query._2008_06.SavedQuery.QueryInput"
+    } | Select-Object -First 1
+
+    $inputType = $execute.GetParameters()[0].ParameterType.GetElementType()
+    $queryInput = [System.Activator]::CreateInstance($inputType)
+    $queryInput.Query = $savedQuery.Query
+    $queryInput.Entries = [string[]]@("Name", "Type")
+    $queryInput.Values = [string[]]@($FolderInfo.Name, "Folder")
+    $queryInput.MaxNumToReturn = 50
+    $queryInput.LimitList = $null
+    $queryInput.ClientId = "DcaFolderLookup"
+    $queryInput.RequestId = "DcaFolderLookup_$([guid]::NewGuid().ToString('N'))"
+
+    $inputArray = [System.Array]::CreateInstance($inputType, 1)
+    $inputArray.SetValue($queryInput, 0)
+
+    try { $response = $execute.Invoke($service, [object[]]@(,$inputArray)) }
+    catch {
+      $root = Get-DcaTeamcenterRootException $_.Exception
+      throw "Falha ao buscar a pasta '$($FolderInfo.Name)': $($root.Message)"
+    }
+
+    $uids = @(
+      if ($null -ne $response -and $null -ne $response.ArrayOfResults) {
+        $response.ArrayOfResults.ObjectUIDS |
+          ForEach-Object { ([string]$_).Trim() } |
+          Where-Object { $_ -ne "" } | Sort-Object -Unique
+      }
+    )
+
+    $matchesFound = [System.Collections.Generic.List[object]]::new()
+    foreach ($uid in $uids) {
+      $candidate = & $loadByUid $uid
+      if ($null -eq $candidate) { continue }
+
+      Update-DcaTeamcenterObjectProperties -ModelObject $candidate -PropertyNames @("object_name")
+      $candidateName = Get-TeamcenterModelPropertyText -ModelObject $candidate -PropertyName "object_name"
+
+      if (([string]$candidateName).Trim() -ieq $FolderInfo.Name -and $candidate.GetType().Name -match '(?i)folder') {
+        $matchesFound.Add([PSCustomObject]@{ Uid = $uid; Folder = $candidate })
+      }
+    }
+
+    if ($matchesFound.Count -eq 0) {
+      throw "Nenhuma pasta '$($FolderInfo.Name)' foi encontrada. Informe o UID em $uidVariable."
+    }
+    if ($matchesFound.Count -gt 1) {
+      $list = ($matchesFound | ForEach-Object { $_.Uid }) -join ", "
+      throw "Existem $($matchesFound.Count) pastas chamadas '$($FolderInfo.Name)' (UIDs: $list). Escolha a da arvore DCA e grave o UID em $uidVariable."
+    }
+
+    $folder = $matchesFound[0].Folder
+  }
+
+  $script:DcaTargetFolderCache[$cacheKey] = $folder
+  return $folder
+}
+# Coloca um objeto (Item) dentro de uma pasta, depois de criado.
+# CreateRelations(Relationship[]) com a relacao "contents" (pasta -> objeto).
+function Add-DcaObjectToFolder {
+  param(
+    [Parameter(Mandatory)]$Folder,
+    [Parameter(Mandatory)]$Object
+  )
+
+  $Folder = Get-DcaTeamcenterBaseObject $Folder
+  $Object = Get-DcaTeamcenterBaseObject $Object
+
+  $service = Get-TeamcenterDataManagementService
+  $method = $service.GetType().GetMethods() |
+    Where-Object { $_.Name -eq "CreateRelations" -and $_.GetParameters().Count -eq 1 } |
+    Select-Object -First 1
+
+  if ($null -eq $method) {
+    $candidates = @(
+      $service.GetType().GetMethods() |
+        Where-Object { $_.Name -match '(?i)relation|child|paste|folder|content' } |
+        ForEach-Object { $_.Name } | Sort-Object -Unique
+    )
+    throw "CreateRelations nao foi encontrado em DataManagementService. Metodos parecidos: $($candidates -join ', ')"
+  }
+
+  $arrayType = $method.GetParameters()[0].ParameterType
+  if (-not $arrayType.IsArray) { throw "O parametro de CreateRelations nao e um array." }
+
+  $relationType = $arrayType.GetElementType()
+  $relation = [System.Activator]::CreateInstance($relationType)
+
+  Set-DcaObjectMemberValue -InputObject $relation -MemberName "PrimaryObject"   -Value $Folder
+  Set-DcaObjectMemberValue -InputObject $relation -MemberName "SecondaryObject" -Value $Object
+  Set-DcaObjectMemberValue -InputObject $relation -MemberName "RelationType" -Value "contents"
+  Set-DcaObjectMemberValue -InputObject $relation -MemberName "ClientId"     -Value "DcaAddToFolder"
+
+  $relationArray = [System.Array]::CreateInstance($relationType, 1)
+  $relationArray.SetValue($relation, 0)
+
+  try { $response = $method.Invoke($service, [object[]]@(,$relationArray)) }
+  catch {
+    $root = Get-DcaTeamcenterRootException $_.Exception
+    throw "Falha ao colocar o Item na pasta: $($root.Message)"
+  }
+
+  if ($null -eq $response) { throw "CreateRelations retornou NULL." }
+
+  $serviceData = if ($response.PSObject.Properties["ServiceData"]) { $response.ServiceData } else { $response }
+  $errors = @(Get-TeamcenterServiceErrors -ServiceData $serviceData)
+  if ($errors.Count -gt 0) { throw "O Teamcenter rejeitou o vinculo com a pasta: $($errors -join ' | ')" }
 }
