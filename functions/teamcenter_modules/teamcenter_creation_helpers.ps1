@@ -45,240 +45,249 @@ function Get-DcaTypeConfiguration {
   # --- 1. Determinar o ambiente (parametro > sessao conectada > .env) ---
   if ([string]::IsNullOrWhiteSpace($TeamcenterEnvironment)) {
     $TeamcenterEnvironment = if (-not [string]::IsNullOrWhiteSpace($script:TeamcenterEnvironment)) { $script:TeamcenterEnvironment }
-  else { [string](Get-TeamcenterSettings).Environment }
-}
-if ($TeamcenterEnvironment -notin @("Teste", "Processo")) {
-  throw "O ambiente do Teamcenter nao foi identificado. Ambiente recebido: '$TeamcenterEnvironment'."
-}
-
-# --- 2. Ler os tipos do ambiente: DCA_TC_<PROCESS|TEST>_<ORIGINAL|PROCESS|STANDARD|NDT>_<campo> ---
-$envPrefix = if ($TeamcenterEnvironment -eq "Processo") { "PROCESS" } else { "TEST" }
-$typeKey = @{
-  Original = "ORIGINAL"
-  Processo = "PROCESS"
-  NormaExterna = "STANDARD"
-  NDT = "NDT"
-  XXDA = "XXDA"
-  XXRE = "XXRE"
-}[$DocumentType]
-$setting = { param($field) [string][System.Environment]::GetEnvironmentVariable("DCA_TC_${envPrefix}_${typeKey}_$field") }
-
-$itemType = & $setting "ITEM_TYPE"
-$revisionType = & $setting "REVISION_TYPE"
-$clientProperty = & $setting "CLIENT_PROPERTY"
-$clientValue = & $setting "CLIENT_VALUE"
-
-# --- 3. Bloquear a criacao se os nomes tecnicos estiverem vazios ou com marcadores ---
-if ([string]::IsNullOrWhiteSpace($itemType) -or $itemType -like "<*>") {
-  throw "ItemType de '$DocumentType' ainda nao foi configurado para o ambiente '$TeamcenterEnvironment'."
-}
-if ([string]::IsNullOrWhiteSpace($revisionType) -or $revisionType -like "<*>") {
-  throw "RevisionType de '$DocumentType' ainda nao foi configurado para o ambiente '$TeamcenterEnvironment'."
-}
-
-# --- 4. Desenho Original: a revisao normalizada e o item_revision_id e o valor de gd5revcliente ---
-if ($DocumentType -eq "Original") {
-  $info = Get-DcaClientRevisionInfo -ClientRevision $ClientRevision
-
-  if ([string]::IsNullOrWhiteSpace($info.Revision)) { throw "ClientRevision ficou vazia para '$DocumentType'." }
-  if ($info.Revision.Length -gt 5) {
-    throw "Revisao Cliente '$($info.Revision)' possui $($info.Revision.Length) caracteres. O limite configurado e 5."
+    else { [string](Get-TeamcenterSettings).Environment }
+  }
+  if ($TeamcenterEnvironment -notin @("Teste", "Processo")) {
+    throw "O ambiente do Teamcenter nao foi identificado. Ambiente recebido: '$TeamcenterEnvironment'."
   }
 
-  return [PSCustomObject]@{
-    Environment = $TeamcenterEnvironment
-    ItemType = $itemType
-    RevisionType = $revisionType
-    ClientProperty = $clientProperty
-    ClientValue = $clientValue
-    TeamcenterRevisionId = $info.Revision
-    RevisionProperties = @{ "gd5revcliente" = $info.Revision }
+  # --- 2. Ler os tipos do ambiente: DCA_TC_<PROCESS|TEST>_<ORIGINAL|PROCESS|STANDARD|NDT>_<campo> ---
+  $envPrefix = if ($TeamcenterEnvironment -eq "Processo") { "PROCESS" } else { "TEST" }
+  $typeKey = @{
+    Original = "ORIGINAL"
+    Processo = "PROCESS"
+    NormaExterna = "STANDARD"
+    NDT = "NDT"
+    XXDA = "XXDA"
+    XXRE = "XXRE"
+  }[$DocumentType]
+  $setting = { param($field) [string][System.Environment]::GetEnvironmentVariable("DCA_TC_${envPrefix}_${typeKey}_$field") }
+
+  $itemType = & $setting "ITEM_TYPE"
+  $revisionType = & $setting "REVISION_TYPE"
+  $clientProperty = & $setting "CLIENT_PROPERTY"
+  $clientValue = & $setting "CLIENT_VALUE"
+
+  # --- 3. Bloquear a criacao se os nomes tecnicos estiverem vazios ou com marcadores ---
+  if ([string]::IsNullOrWhiteSpace($itemType) -or $itemType -like "<*>") {
+    throw "ItemType de '$DocumentType' ainda nao foi configurado para o ambiente '$TeamcenterEnvironment'."
   }
-}
-
-# --- 5. Ficha de Processo: ultimo caractere = revisao interna (1 digito); o restante,
-#        ate 2 caracteres e podendo ter hifen (ex.: C-4), = revisao cliente.
-#        Para revisoes compostas de prototipo (ex.: 03033), os 2 primeiros
-#        caracteres sao gravados em gd5revcliente e o ultimo em gd5revinterna.
-#        O item_revision_id conserva a revisao completa da FP. ---
-if ($DocumentType -eq "Processo") {
-  $raw = ([string]$ClientRevision).Trim().ToUpperInvariant()
-
-  if ($raw -eq "") { throw "A revisao do Processo ficou vazia." }
-  if ($raw.Length -lt 2) {
-    throw "A revisao '$raw' nao possui caracteres suficientes para separar a revisao cliente da revisao interna."
-  }
-
-  $internalRevision = $raw.Substring($raw.Length - 1, 1).Trim()
-  $clientRevision = if ($raw.Length -in @(3, 4, 5)) {
-    $raw.Substring(0, 2).Trim().ToUpperInvariant()
-  } else {
-    $raw.Substring(0, $raw.Length - 1).Trim().ToUpperInvariant()
+  if ([string]::IsNullOrWhiteSpace($revisionType) -or $revisionType -like "<*>") {
+    throw "RevisionType de '$DocumentType' ainda nao foi configurado para o ambiente '$TeamcenterEnvironment'."
   }
 
-  if ($raw.Length -eq 5) {
-    if ($raw -notmatch '^[A-Z0-9-]{4}[0-9]$') {
-      throw "A revisao composta '$raw' possui formato invalido. Era esperado 4 caracteres seguidos de um digito interno."
+  # --- 4. Desenho Original: a revisao normalizada e o item_revision_id e o valor de gd5revcliente ---
+  if ($DocumentType -eq "Original") {
+    $info = Get-DcaClientRevisionInfo -ClientRevision $ClientRevision
+
+    if ([string]::IsNullOrWhiteSpace($info.Revision)) { throw "ClientRevision ficou vazia para '$DocumentType'." }
+    if ($info.Revision.Length -gt 5) {
+      throw "Revisao Cliente '$($info.Revision)' possui $($info.Revision.Length) caracteres. O limite configurado e 5."
     }
-  }
-  elseif ($raw.Length -in @(3, 4)) {
-    if ($raw -notmatch '^[A-Z0-9-]{2}[A-Z0-9-]*[0-9]$') {
-      throw "A revisao '$raw' possui formato invalido."
+
+    return [PSCustomObject]@{
+      Environment = $TeamcenterEnvironment
+      ItemType = $itemType
+      RevisionType = $revisionType
+      ClientProperty = $clientProperty
+      ClientValue = $clientValue
+      TeamcenterRevisionId = $info.Revision
+      RevisionProperties = @{ "gd5revcliente" = $info.Revision }
     }
   }
 
-  if ($clientRevision.Length -gt 2 -or $clientRevision -notmatch '^[A-Z0-9-]{1,2}$') {
-    throw "A revisao cliente '$clientRevision' extraida de '$raw' nao pode ser enviada ao Teamcenter. O campo Revisao Cliente aceita no maximo 2 caracteres."
-  }
-  if ($internalRevision -notmatch '^[0-9]$') {
-    throw "A revisao interna '$internalRevision' e invalida. Era esperado exatamente um digito."
-  }
+  # --- 5. Ficha de Processo: ultimo caractere = revisao interna (1 digito); o restante,
+  #        ate 2 caracteres e podendo ter hifen (ex.: C-4), = revisao cliente.
+  #        Para revisoes compostas de prototipo (ex.: 03033), os 2 primeiros
+  #        caracteres sao gravados em gd5revcliente e o ultimo em gd5revinterna.
+  #        O item_revision_id conserva a revisao completa da FP. ---
+  if ($DocumentType -eq "Processo") {
+    $raw = ([string]$ClientRevision).Trim().ToUpperInvariant()
 
-  # As revisoes completas, como 03033 ou --0, sao o identificador da revisao.
-  $revisionId = $raw
-
-  if ($Details) {
-    Write-Host "  Revisao recebida do cartao: [$raw]" -ForegroundColor DarkGray
-    Write-Host "  Revisao cliente: [$clientRevision]" -ForegroundColor DarkGray
-    Write-Host "  Revisao interna: [$internalRevision]" -ForegroundColor DarkGray
-    Write-Host "  Revision ID do Teamcenter: [$revisionId]" -ForegroundColor Cyan
-  }
-
-  return [PSCustomObject]@{
-    Environment = $TeamcenterEnvironment
-    ItemType = $itemType
-    RevisionType = $revisionType
-    ClientProperty = $clientProperty
-    ClientValue = $clientValue
-    TeamcenterRevisionId = $revisionId
-    RevisionProperties = @{ "gd5revcliente" = $clientRevision; "gd5revinterna" = $internalRevision }
-  }
-}
-
-# --- 6. Folha NDT: a revisao do cartao vai direto como item_revision_id,
-#        sem gd5revcliente nem gd5revinterna ---
-if ($DocumentType -eq "NDT") {
-  $ndtRevision = ([string]$ClientRevision).Trim().ToUpperInvariant()
-
-  if ($ndtRevision -eq "") { throw "A revisao da Folha NDT ficou vazia. Confirme o valor da variavel Revision no cartao do PDM." }
-  if ($ndtRevision.Length -gt 32) { throw "A revisao da Folha NDT possui mais de 32 caracteres: '$ndtRevision'." }
-  if ($ndtRevision -notmatch '^[A-Z0-9.-]+$') {
-    throw "A revisao da Folha NDT possui caracteres invalidos: '$ndtRevision'. Sao aceitos letras, numeros, ponto e hifen."
-  }
-
-  if ($Details) {
-    Write-Host "  Configuracao da Folha NDT:" -ForegroundColor Cyan
-    Write-Host "    Tipo do Item:    '$itemType'" -ForegroundColor DarkGray
-    Write-Host "    Tipo da Revisao: '$revisionType'" -ForegroundColor DarkGray
-    Write-Host "    Revision ID:     '$ndtRevision'" -ForegroundColor Cyan
-  }
-
-  return [PSCustomObject]@{
-    Environment = $TeamcenterEnvironment
-    ItemType = $itemType
-    RevisionType = $revisionType
-    ClientProperty = $clientProperty
-    ClientValue = $clientValue
-    TeamcenterRevisionId = $ndtRevision
-    DocumentRevision = $ndtRevision
-    RevisionProperties = @{}
-  }
-}
-
-# --- 7. Norma Externa: a revisao documental tambem e usada como item_revision_id. ---
-if ($DocumentType -eq "NormaExterna") {
-  $standardRevision = ([string]$ClientRevision).Trim().ToUpperInvariant()
-
-  if ($standardRevision -eq "") { throw "A revisao da Norma Externa ficou vazia." }
-  if ($standardRevision -notmatch '^[A-Z0-9.-]{1,20}$') { throw "A revisao da Norma Externa possui formato invalido: '$standardRevision'." }
-
-  if ($Details) {
-    Write-Host "  Revisao documental da Norma Externa: [$standardRevision]" -ForegroundColor DarkGray
-    Write-Host "  Revision ID usado no Teamcenter: [$standardRevision]" -ForegroundColor Cyan
-  }
-
-  return [PSCustomObject]@{
-    Environment = $TeamcenterEnvironment
-    ItemType = $itemType
-    RevisionType = $revisionType
-    ClientProperty = $clientProperty
-    ClientValue = $clientValue
-    TeamcenterRevisionId = $standardRevision
-    DocumentRevision = $standardRevision
-    RevisionProperties = @{}
-  }
-}
-
-    # --- 8. XXDA e XXRE: criam novo Item no Teamcenter. ---
-    #
-    # A revisao do cartao/nome e usada como item_revision_id.
-    # Exemplos aceitos:
-    #   REV-005
-    #   005
-    #   A
-    #   A-01
-    #
-    # Nenhuma propriedade de revisao adicional e enviada por
-    # padrao. Caso os tipos possuam propriedades obrigatorias,
-    # elas devem ser acrescentadas em RevisionProperties.
-    if ($DocumentType -in @("XXDA", "XXRE")) {
-        $wordRevision = (
-            [string]$ClientRevision
-        ).Trim().ToUpperInvariant()
-
-        if ([string]::IsNullOrWhiteSpace($wordRevision)) {
-            throw (
-                "A revisao do documento '$DocumentType' ficou vazia."
-            )
-        }
-
-        if ($wordRevision.Length -gt 32) {
-            throw (
-                "A revisao do documento '$DocumentType' possui mais de " +
-                "32 caracteres: '$wordRevision'."
-            )
-        }
-
-        if ($wordRevision -notmatch '^[A-Z0-9._-]+$') {
-            throw (
-                "A revisao do documento '$DocumentType' possui caracteres " +
-                "invalidos: '$wordRevision'. Sao aceitos letras, numeros, " +
-                "ponto, sublinhado e hifen."
-            )
-        }
-
-        if ($Details) {
-            Write-Host (
-                "  Configuracao do documento ${DocumentType}:"
-            ) -ForegroundColor Cyan
-
-            Write-Host (
-                "    Tipo do Item:    '$itemType'"
-            ) -ForegroundColor DarkGray
-
-            Write-Host (
-                "    Tipo da Revisao: '$revisionType'"
-            ) -ForegroundColor DarkGray
-
-            Write-Host (
-                "    Revision ID:     '$wordRevision'"
-            ) -ForegroundColor Cyan
-        }
-
-        return [PSCustomObject]@{
-            Environment          = $TeamcenterEnvironment
-            ItemType             = $itemType
-            RevisionType         = $revisionType
-            ClientProperty       = $clientProperty
-            ClientValue          = $clientValue
-            TeamcenterRevisionId = $wordRevision
-            DocumentRevision     = $wordRevision
-            RevisionProperties   = @{}
-        }
+    if ($raw -eq "") { throw "A revisao do Processo ficou vazia." }
+    if ($raw.Length -lt 2) {
+      throw "A revisao '$raw' nao possui caracteres suficientes para separar a revisao cliente da revisao interna."
     }
 
+    $internalRevision = $raw.Substring($raw.Length - 1, 1).Trim()
+    $clientRevision = if ($raw.Length -in @(3, 4, 5)) {
+      $raw.Substring(0, 2).Trim().ToUpperInvariant()
+    } else {
+      $raw.Substring(0, $raw.Length - 1).Trim().ToUpperInvariant()
+    }
 
-throw "Tipo de documento nao suportado: '$DocumentType'."
+    if ($raw.Length -eq 5) {
+      if ($raw -notmatch '^[A-Z0-9-]{4}[0-9]$') {
+        throw "A revisao composta '$raw' possui formato invalido. Era esperado 4 caracteres seguidos de um digito interno."
+      }
+    }
+    elseif ($raw.Length -in @(3, 4)) {
+      if ($raw -notmatch '^[A-Z0-9-]{2}[A-Z0-9-]*[0-9]$') {
+        throw "A revisao '$raw' possui formato invalido."
+      }
+    }
+
+    if ($clientRevision.Length -gt 2 -or $clientRevision -notmatch '^[A-Z0-9-]{1,2}$') {
+      throw "A revisao cliente '$clientRevision' extraida de '$raw' nao pode ser enviada ao Teamcenter. O campo Revisao Cliente aceita no maximo 2 caracteres."
+    }
+    if ($internalRevision -notmatch '^[0-9]$') {
+      throw "A revisao interna '$internalRevision' e invalida. Era esperado exatamente um digito."
+    }
+
+    # As revisoes completas, como 03033 ou --0, sao o identificador da revisao.
+    $revisionId = $raw
+
+    if ($Details) {
+      Write-Host "  Revisao recebida do cartao: [$raw]" -ForegroundColor DarkGray
+      Write-Host "  Revisao cliente: [$clientRevision]" -ForegroundColor DarkGray
+      Write-Host "  Revisao interna: [$internalRevision]" -ForegroundColor DarkGray
+      Write-Host "  Revision ID do Teamcenter: [$revisionId]" -ForegroundColor Cyan
+    }
+
+    return [PSCustomObject]@{
+      Environment = $TeamcenterEnvironment
+      ItemType = $itemType
+      RevisionType = $revisionType
+      ClientProperty = $clientProperty
+      ClientValue = $clientValue
+      TeamcenterRevisionId = $revisionId
+      RevisionProperties = @{ "gd5revcliente" = $clientRevision; "gd5revinterna" = $internalRevision }
+    }
+  }
+
+  # --- 6. Folha NDT: a revisao do cartao vai direto como item_revision_id,
+  #        sem gd5revcliente nem gd5revinterna ---
+  if ($DocumentType -eq "NDT") {
+    $ndtRevision = ([string]$ClientRevision).Trim().ToUpperInvariant()
+
+    if ($ndtRevision -eq "") { throw "A revisao da Folha NDT ficou vazia. Confirme o valor da variavel Revision no cartao do PDM." }
+    if ($ndtRevision.Length -gt 32) { throw "A revisao da Folha NDT possui mais de 32 caracteres: '$ndtRevision'." }
+    if ($ndtRevision -notmatch '^[A-Z0-9.-]+$') {
+      throw "A revisao da Folha NDT possui caracteres invalidos: '$ndtRevision'. Sao aceitos letras, numeros, ponto e hifen."
+    }
+
+    if ($Details) {
+      Write-Host "  Configuracao da Folha NDT:" -ForegroundColor Cyan
+      Write-Host "    Tipo do Item:    '$itemType'" -ForegroundColor DarkGray
+      Write-Host "    Tipo da Revisao: '$revisionType'" -ForegroundColor DarkGray
+      Write-Host "    Revision ID:     '$ndtRevision'" -ForegroundColor Cyan
+    }
+
+    return [PSCustomObject]@{
+      Environment = $TeamcenterEnvironment
+      ItemType = $itemType
+      RevisionType = $revisionType
+      ClientProperty = $clientProperty
+      ClientValue = $clientValue
+      TeamcenterRevisionId = $ndtRevision
+      DocumentRevision = $ndtRevision
+      RevisionProperties = @{}
+    }
+  }
+
+  # --- 7. Norma Externa: a revisao documental tambem e usada como item_revision_id. ---
+  if ($DocumentType -eq "NormaExterna") {
+    $standardRevision = ([string]$ClientRevision).Trim().ToUpperInvariant()
+
+    # Padrao "NNN" do item_revision_id: revisao numerica completa com zeros a esquerda (14 -> 014).
+    if ($standardRevision -match '^[0-9]{1,3}$') {
+      $standardRevision = $standardRevision.PadLeft(3, '0')
+    }
+
+    if ($standardRevision -eq "") { throw "A revisao da Norma Externa ficou vazia." }
+    if ($standardRevision -notmatch '^[A-Z0-9.-]{1,20}$') { throw "A revisao da Norma Externa possui formato invalido: '$standardRevision'." }
+
+    if ($Details) {
+      Write-Host "  Revisao documental da Norma Externa: [$standardRevision]" -ForegroundColor DarkGray
+      Write-Host "  Revision ID usado no Teamcenter: [$standardRevision]" -ForegroundColor Cyan
+    }
+
+    return [PSCustomObject]@{
+      Environment = $TeamcenterEnvironment
+      ItemType = $itemType
+      RevisionType = $revisionType
+      ClientProperty = $clientProperty
+      ClientValue = $clientValue
+      TeamcenterRevisionId = $standardRevision
+      DocumentRevision = $standardRevision
+      RevisionProperties = @{}
+    }
+  }
+
+  # --- 8. XXDA e XXRE: criam novo Item no Teamcenter. ---
+  #
+  # A revisao do cartao/nome e usada como item_revision_id.
+  # Exemplos aceitos:
+  #   REV-005
+  #   005
+  #   A
+  #   A-01
+  #
+  # Nenhuma propriedade de revisao adicional e enviada por
+  # padrao. Caso os tipos possuam propriedades obrigatorias,
+  # elas devem ser acrescentadas em RevisionProperties.
+  if ($DocumentType -in @("XXDA", "XXRE")) {
+    $wordRevision = (
+      [string]$ClientRevision
+    ).Trim().ToUpperInvariant()
+
+    if ([string]::IsNullOrWhiteSpace($wordRevision)) {
+      throw (
+        "A revisao do documento '$DocumentType' ficou vazia."
+      )
+    }
+
+    # Revisao no formato "REV-001": sobe apenas o ultimo digito ("1").
+    if ($wordRevision -match '^REV-\s*(?<Digits>[0-9]+)$') {
+      $wordRevision = $Matches["Digits"].Substring($Matches["Digits"].Length - 1)
+    }
+
+    if ($wordRevision.Length -gt 32) {
+      throw (
+        "A revisao do documento '$DocumentType' possui mais de " +
+        "32 caracteres: '$wordRevision'."
+      )
+    }
+
+    if ($wordRevision -notmatch '^[A-Z0-9._-]+$') {
+      throw (
+        "A revisao do documento '$DocumentType' possui caracteres " +
+        "invalidos: '$wordRevision'. Sao aceitos letras, numeros, " +
+        "ponto, sublinhado e hifen."
+      )
+    }
+
+    if ($Details) {
+      Write-Host (
+        "  Configuracao do documento ${DocumentType}:"
+      ) -ForegroundColor Cyan
+
+      Write-Host (
+        "    Tipo do Item:    '$itemType'"
+      ) -ForegroundColor DarkGray
+
+      Write-Host (
+        "    Tipo da Revisao: '$revisionType'"
+      ) -ForegroundColor DarkGray
+
+      Write-Host (
+        "    Revision ID:     '$wordRevision'"
+      ) -ForegroundColor Cyan
+    }
+
+    return [PSCustomObject]@{
+      Environment = $TeamcenterEnvironment
+      ItemType = $itemType
+      RevisionType = $revisionType
+      ClientProperty = $clientProperty
+      ClientValue = $clientValue
+      TeamcenterRevisionId = $wordRevision
+      DocumentRevision = $wordRevision
+      RevisionProperties = @{}
+    }
+  }
+
+  throw "Tipo de documento nao suportado: '$DocumentType'."
 }
 
 # Nomes das propriedades enviadas em IntProps (lista do .env). Vazio usa
@@ -373,26 +382,26 @@ function Get-DcaCreatedObjects {
         if ($null -eq $value) { continue }
 
         if ($value -is [System.Collections.IEnumerable] -and $value -isnot [string]) { foreach ($item in $value) { & $add $item } }
-      elseif ($value.GetType().FullName -like "Teamcenter.Soa.Client.Model.*") { & $add $value }
+        elseif ($value.GetType().FullName -like "Teamcenter.Soa.Client.Model.*") { & $add $value }
+      }
     }
   }
-}
 
-# --- 2. ServiceData: SizeOfCreatedObjects / GetCreatedObject ---
-if ($null -ne $ServiceData) {
-  $methods = $ServiceData.GetType().GetMethods()
-  $sizeMethod = $methods | Where-Object { $_.Name -ieq "SizeOfCreatedObjects" -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
-  $getMethod = $methods | Where-Object { $_.Name -ieq "GetCreatedObject" -and $_.GetParameters().Count -eq 1 } | Select-Object -First 1
+  # --- 2. ServiceData: SizeOfCreatedObjects / GetCreatedObject ---
+  if ($null -ne $ServiceData) {
+    $methods = $ServiceData.GetType().GetMethods()
+    $sizeMethod = $methods | Where-Object { $_.Name -ieq "SizeOfCreatedObjects" -and $_.GetParameters().Count -eq 0 } | Select-Object -First 1
+    $getMethod = $methods | Where-Object { $_.Name -ieq "GetCreatedObject" -and $_.GetParameters().Count -eq 1 } | Select-Object -First 1
 
-  if ($null -ne $sizeMethod -and $null -ne $getMethod) {
-    $createdCount = [int]$sizeMethod.Invoke($ServiceData, @())
-    for ($i = 0; $i -lt $createdCount; $i++) { & $add ($getMethod.Invoke($ServiceData, @([int]$i))) }
+    if ($null -ne $sizeMethod -and $null -ne $getMethod) {
+      $createdCount = [int]$sizeMethod.Invoke($ServiceData, @())
+      for ($i = 0; $i -lt $createdCount; $i++) { & $add ($getMethod.Invoke($ServiceData, @([int]$i))) }
+    }
   }
-}
 
-if ($Details) { Write-Host "  Quantidade de objetos criados: $($createdObjects.Count)" -ForegroundColor DarkGray }
+  if ($Details) { Write-Host "  Quantidade de objetos criados: $($createdObjects.Count)" -ForegroundColor DarkGray }
 
-return $createdObjects.ToArray()
+  return $createdObjects.ToArray()
 }
 
 # Define um campo ou propriedade publica por reflexao (conforme a versao da

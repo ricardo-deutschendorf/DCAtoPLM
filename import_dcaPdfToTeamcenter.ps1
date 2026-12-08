@@ -1004,7 +1004,7 @@ function Invoke-DcaMain {
             }
 
             if (-not $selectedDocumentPaths.Add($selectedPath)) {
-              
+
               Write-Warn (
                 "O documento ja foi adicionado ao lote e sera ignorado: " +
                 $selectedPath
@@ -3312,12 +3312,33 @@ function Invoke-DcaMain {
 
     $locationKey = Get-DcaImportLocationKey $result.DocumentType $result.ItemCode
 
-    $revision = [string]$result.ClientRevision
+    $cardRevision = ([string]$result.ClientRevision).Trim().ToUpperInvariant()
+    $revision = $cardRevision
+
+    # NDT: usa a revisao lida do que foi importado.
     if ($importLocations.ContainsKey($locationKey)) {
       $revision = [string]$importLocations[$locationKey].RevisionId
     }
+    # Demais tipos: usa a revisao realmente enviada ao Teamcenter.
+    elseif ($result.DocumentType -ne "DatasetOnly") {
+      try {
+        $revisionConfig = Get-DcaTypeConfiguration `
+          -DocumentType $result.DocumentType `
+          -ClientRevision $cardRevision `
+          -TeamcenterEnvironment $script:TeamcenterEnvironment 6>$null
 
-    $line = "  {0,-18} Rev {1,-8}" -f $result.ItemCode, $revision
+        $sentRevision = ([string]$revisionConfig.TeamcenterRevisionId).Trim()
+        if ($sentRevision) { $revision = $sentRevision }
+      }
+      catch { }
+    }
+
+    # Nota curta quando a revisao enviada difere da revisao do cartao.
+    if ($revision -ne $cardRevision) {
+      $revision = "$revision (cartao: $cardRevision)"
+    }
+
+    $line = "  {0,-18} Rev {1,-22}" -f $result.ItemCode, $revision
 
     if (-not $result.Succeeded) {
       $partial = if ($result.ItemCreated) { "(Item criado) " } else { "" }

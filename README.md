@@ -181,12 +181,16 @@ criado por `Export-Clixml`. Quando estiver vazio, o script tenta `LoginAuto`.
 
 ```ini
 DCA_IMPORTER_SOURCE=\\servidor\pasta\ImportarGD
-DCA_IMPORTER_DESTINATION=C:\Temp\ImportarGD
-DCA_IMPORTER_PATH=C:\Temp\ImportarGD\Importar GD.exe
+DCA_IMPORTER_DESTINATION=C:\Temp\DCAtoPLM\ImportarGD
+DCA_IMPORTER_PATH=C:\Temp\DCAtoPLM\ImportarGD\Importar GD.exe
 DCA_TEMP_FOLDER=C:\Temp\DCAtoPLM
 DCA_RETRY_COUNT=2
 DCA_RETRY_DELAY_SECONDS=2
 ```
+
+Se o executável não existir no destino, o script copia automaticamente os
+arquivos de `DCA_IMPORTER_SOURCE` para `DCA_IMPORTER_DESTINATION` ao conectar
+ao Teamcenter.
 
 `DCA_RETRY_COUNT` define quantas tentativas adicionais sao feitas apos uma
 falha temporaria. `DCA_RETRY_DELAY_SECONDS` define a espera entre tentativas.
