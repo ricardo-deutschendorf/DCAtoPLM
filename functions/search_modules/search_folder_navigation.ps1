@@ -44,15 +44,17 @@ function Select-DcaDocumentsWithFolderNavigation {
     Write-Host ("  Tipo: {0}" -f $currentFolder.DisplayName) -ForegroundColor Gray
     Write-Host ("  Subpastas: {0} | Documentos: {1}" -f $childFolders.Count, $documents.Count) -ForegroundColor Gray
 
-    if ($Details -and $null -ne $script:DcaLastFolderTiming) {
-      $t = $script:DcaLastFolderTiming
-      Write-Host ""
-      Write-Host "  Tempo da pesquisa da pasta:" -ForegroundColor Cyan
-      Write-Host ("    Pesquisa dos PDFs:          {0,8:N2} s" -f $t.SearchSeconds) -ForegroundColor DarkGray
-      Write-Host ("    Leitura dos dados do PDM:  {0,8:N2} s" -f $t.PdmReadSeconds) -ForegroundColor DarkGray
-      Write-Host ("    Total da pasta:            {0,8:N2} s" -f $t.TotalSeconds) -ForegroundColor Gray
-      Write-Host ("    Documentos preparados:     {0,8}" -f $t.DocumentCount) -ForegroundColor DarkGray
-      if ($t.DocumentCount -gt 0) { Write-Host ("    Media por documento PDM:  {0,8:N0} ms" -f $t.AverageMilliseconds) -ForegroundColor DarkGray }
+       if ($null -ne $script:DcaLastFolderTiming) {
+      Invoke-DcaDetail {
+        $t = $script:DcaLastFolderTiming
+        Write-Host ""
+        Write-Host "  Tempo da pesquisa da pasta:" -ForegroundColor Cyan
+        Write-Host ("    Pesquisa dos PDFs:          {0,8:N2} s" -f $t.SearchSeconds) -ForegroundColor DarkGray
+        Write-Host ("    Leitura dos dados do PDM:  {0,8:N2} s" -f $t.PdmReadSeconds) -ForegroundColor DarkGray
+        Write-Host ("    Total da pasta:            {0,8:N2} s" -f $t.TotalSeconds) -ForegroundColor Gray
+        Write-Host ("    Documentos preparados:     {0,8}" -f $t.DocumentCount) -ForegroundColor DarkGray
+        if ($t.DocumentCount -gt 0) { Write-Host ("    Media por documento PDM:  {0,8:N0} ms" -f $t.AverageMilliseconds) -ForegroundColor DarkGray }
+      }
     }
     Write-Host ("  " + ("-" * 72)) -ForegroundColor DarkGray
 

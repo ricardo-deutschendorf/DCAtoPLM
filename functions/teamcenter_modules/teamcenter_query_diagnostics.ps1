@@ -18,7 +18,7 @@ function Get-DcaAssemblyTypesSafe {
         return @($Assembly.GetTypes())
     }
     catch [System.Reflection.ReflectionTypeLoadException] {
-        if ($Details) {
+        Invoke-DcaDetail {
             foreach ($loaderError in @($_.Exception.LoaderExceptions | Where-Object { $null -ne $_ })) {
                 Write-Warn "Falha parcial ao carregar tipo do assembly '$($Assembly.GetName().Name)': $($loaderError.Message)"
             }
@@ -27,7 +27,7 @@ function Get-DcaAssemblyTypesSafe {
         return @($_.Exception.Types | Where-Object { $null -ne $_ })
     }
     catch {
-        if ($Details) {
+        Invoke-DcaDetail {
             Write-Warn "Nao foi possivel ler os tipos do assembly '$($Assembly.GetName().Name)': $($_.Exception.Message)"
         }
 
@@ -121,7 +121,7 @@ function Show-TeamcenterSavedQueryTypeDetails {
         return
     }
 
-    if ($Details) {
+    Invoke-DcaDetail {
         foreach ($assembly in $assemblies) {
             Write-Host "  Assembly de consulta encontrado: $($assembly.GetName().Name)" -ForegroundColor Green
             Write-Host "    Arquivo: $($assembly.Location)" -ForegroundColor DarkGray

@@ -81,7 +81,7 @@ function Copy-PdfToTemporaryFolder {
     }
     finally { $stream.Dispose() }
 
-    if ($Details) { Write-Success "PDF copiado e validado na pasta temporaria." }
+    Invoke-DcaDetail { Write-Success "PDF copiado e validado na pasta temporaria." }
 
     return [string]$temporaryFile.FullName
 }

@@ -114,13 +114,15 @@ function Search-DcaVaultPdfEntries {
       $isAllowedWord
     )
 
-    if ($Details -and $isOffice) {
-      Write-Host "  Arquivo Office localizado pelo Vault:" -ForegroundColor Cyan
-      Write-Host "    Nome:      '$name'" -ForegroundColor DarkGray
-      Write-Host "    Extensao:  '$extension'" -ForegroundColor DarkGray
-      Write-Host "    Caminho:   '$fullName'" -ForegroundColor DarkGray
-      Write-Host "    Categoria: '$wordCategory'" -ForegroundColor DarkGray
-      Write-Host "    Permitido: '$isAllowedWord'" -ForegroundColor DarkGray
+    if ($isOffice) {
+      Invoke-DcaDetail {
+        Write-Host "  Arquivo Office localizado pelo Vault:" -ForegroundColor Cyan
+        Write-Host "    Nome:      '$name'" -ForegroundColor DarkGray
+        Write-Host "    Extensao:  '$extension'" -ForegroundColor DarkGray
+        Write-Host "    Caminho:   '$fullName'" -ForegroundColor DarkGray
+        Write-Host "    Categoria: '$wordCategory'" -ForegroundColor DarkGray
+        Write-Host "    Permitido: '$isAllowedWord'" -ForegroundColor DarkGray
+      }
     }
 
     $allowed = (
@@ -159,10 +161,12 @@ function Search-DcaVaultPdfEntries {
           FromVault = $true
       })
     }
-    elseif ($allowed -and $Details) {
-      Write-Host (
-        "  Resultado do Vault ignorado por nao possuir caminho: '$name'."
-      ) -ForegroundColor DarkGray
+    elseif ($allowed) {
+      Invoke-DcaDetail {
+        Write-Host (
+          "  Resultado do Vault ignorado por nao possuir caminho: '$name'."
+        ) -ForegroundColor DarkGray
+      }
     }
 
     $result = $search.GetNextResult()
@@ -326,7 +330,7 @@ function Confirm-DcaLocalPdf {
   $folderId = [int]$parentFolder.ID
   $fileVersion = 0
 
-  if ($Details) {
+  Invoke-DcaDetail {
     @(
       "  Preparando download pelo PDM:"
       "    Arquivo:     '$entryPath'"
@@ -372,7 +376,7 @@ function Confirm-DcaLocalPdf {
       )
     }
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Interface IEdmFile5 localizada:" -ForegroundColor Cyan
       Write-Host "    Nome completo: $($edmFile5Type.FullName)" -ForegroundColor DarkGray
       Write-Host "    Assembly:      $($edmFile5Type.Assembly.GetName().Name)" -ForegroundColor DarkGray
@@ -385,7 +389,7 @@ function Confirm-DcaLocalPdf {
       throw "O metodo GetFileCopy com 5 parametros nao foi encontrado em '$($edmFile5Type.FullName)'."
     }
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Assinatura de GetFileCopy:" -ForegroundColor Cyan
       $parameters = $getFileCopy.GetParameters()
       for ($i = 0; $i -lt $parameters.Count; $i++) {
@@ -411,7 +415,7 @@ function Confirm-DcaLocalPdf {
         throw "GetTypedObjectForIUnknown nao retornou uma referencia IEdmFile5 para '$entryPath'."
       }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host "  Referencia COM tipada criada:" -ForegroundColor Cyan
         Write-Host "    Interface: '$($edmFile5Type.FullName)'" -ForegroundColor DarkGray
         Write-Host "    Tipo RCW:  '$($typedPdmFile.GetType().FullName)'" -ForegroundColor DarkGray
@@ -428,7 +432,7 @@ function Confirm-DcaLocalPdf {
         $firstGetFileCopyError =
         $_.Exception.GetBaseException().Message
 
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Warn (
             "GetFileCopy com FolderID falhou: " +
             "$firstGetFileCopyError"
@@ -492,7 +496,7 @@ function Confirm-DcaLocalPdf {
       [int]$returnedFolder
     }
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Solicitacao de copia enviada ao PDM." -ForegroundColor Green
       Write-Host "    Versao retornada: '$fileVersion'" -ForegroundColor DarkGray
       Write-Host "    Pasta retornada:  '$folderId'" -ForegroundColor DarkGray
@@ -537,7 +541,7 @@ function Confirm-DcaLocalPdf {
   }
   if ($null -eq $typedPdmFile) { throw "A referencia COM tipada ficou NULL antes de GetLocalPath." }
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Executando GetLocalPath por reflexao:" -ForegroundColor Cyan
     Write-Host "    Interface: '$($edmFile5Type.FullName)'" -ForegroundColor DarkGray
     Write-Host "    Pasta ID:  '$($parentFolder.ID)'" -ForegroundColor DarkGray
@@ -553,7 +557,7 @@ function Confirm-DcaLocalPdf {
     )
   }
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Caminho retornado por GetLocalPath:" -ForegroundColor Green
     Write-Host "    '$localCachePath'" -ForegroundColor DarkGray
   }

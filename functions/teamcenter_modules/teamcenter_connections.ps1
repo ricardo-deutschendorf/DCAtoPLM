@@ -22,17 +22,22 @@ function Confirm-TeamcenterImporter {
     $sourcePath = ([string]$env:DCA_IMPORTER_SOURCE).Trim()
     $destPath   = ([string]$env:DCA_IMPORTER_DESTINATION).Trim()
 
-    if ($Details) {
+    if ([string]::IsNullOrWhiteSpace($exePath)) { throw "DCA_IMPORTER_PATH deve ser configurado no arquivo .env." }
+    if ($script:DcaConfirmedImporterPath -ieq $exePath -and
+        (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+        return $exePath
+    }
+
+    Invoke-DcaDetail {
         Write-Host "  DCA_IMPORTER_SOURCE: '$sourcePath'" -ForegroundColor DarkGray
         Write-Host "  DCA_IMPORTER_DESTINATION: '$destPath'" -ForegroundColor DarkGray
         Write-Host "  DCA_IMPORTER_PATH: '$exePath'" -ForegroundColor DarkGray
     }
 
-    if ([string]::IsNullOrWhiteSpace($exePath)) { throw "DCA_IMPORTER_PATH deve ser configurado no arquivo .env." }
-
     # --- 2. Retornar se o executavel ja existir ---
     if (Test-Path -LiteralPath $exePath -PathType Leaf) {
-        if ($Details) { Write-Host "  Importar GD disponivel: $exePath" -ForegroundColor DarkGray }
+        $script:DcaConfirmedImporterPath = $exePath
+        Invoke-DcaDetail { Write-Host "  Importar GD disponivel: $exePath" -ForegroundColor DarkGray }
         return $exePath
     }
 
@@ -87,7 +92,7 @@ function Confirm-TeamcenterImporter {
 
     # --- 7. Copiar o Importar GD ---
     Write-Host "  Copiando Importar GD da rede..." -ForegroundColor Cyan
-    if ($Details) {
+    Invoke-DcaDetail {
         Write-Host "  Origem:  $sourcePath" -ForegroundColor DarkGray
         Write-Host "  Destino: $destPath" -ForegroundColor DarkGray
     }
@@ -109,6 +114,7 @@ function Confirm-TeamcenterImporter {
     }
 
     Write-Success "Importar GD copiado com sucesso: $exePath"
+    $script:DcaConfirmedImporterPath = $exePath
     return $exePath
 }
 
@@ -188,7 +194,7 @@ function Connect-Teamcenter {
     if ($settings.Environment -eq "Teste") { Write-Host "  [AMBIENTE] Teamcenter de TESTES" -ForegroundColor Cyan }
     else { Write-Host "  [AMBIENTE] Teamcenter de PROCESSO" -ForegroundColor Yellow }
 
-    if ($Details) {
+    Invoke-DcaDetail {
         Write-Host "  Servidor: $($settings.Url)" -ForegroundColor Gray
         Write-Host "  Usuario:  $($settings.User)" -ForegroundColor Gray
     }
@@ -212,6 +218,7 @@ function Connect-Teamcenter {
     # --- 5. Autenticar (a senha nunca aparece em mensagens ou diagnosticos) ---
     if ([string]::IsNullOrWhiteSpace([string]$settings.Password)) { throw "A senha do Teamcenter ficou vazia antes da autenticacao." }
 
+    Write-DcaLogLine -Message "Iniciando: login no Teamcenter ($($settings.Environment))."
     try {
         $authenticatedUser = Invoke-DcaControlledRetry `
             -OperationName "Autenticacao no Teamcenter" `
@@ -225,14 +232,14 @@ function Connect-Teamcenter {
         throw "Falha ao autenticar o usuario '$($settings.User)' no Teamcenter de $($settings.Environment). Servidor: '$($settings.Host)'. Detalhe retornado pelo Teamcenter: $($root.Message)"
     }
     if ($null -eq $authenticatedUser) { throw "O login do Teamcenter foi executado, mas retornou NULL." }
-    if ($Details) { Write-Host "  Usuario autenticado no Teamcenter." -ForegroundColor Green }
+    Invoke-DcaDetail { Write-Host "  Usuario autenticado no Teamcenter." -ForegroundColor Green }
 
     # --- 6. Carregar as funcoes auxiliares e as bibliotecas de Saved Query ---
     $script:TeamcenterFunctions = $script:ImporterAssembly.GetType("ImportarGD.Controller.Functions")
     if ($null -eq $script:TeamcenterFunctions) { throw "ImportarGD.Controller.Functions nao encontrado." }
 
     Import-TeamcenterQueryAssemblies
-    if ($Details) { Write-Host "  Bibliotecas de consulta do Teamcenter carregadas." -ForegroundColor DarkGray }
+    Invoke-DcaDetail { Write-Host "  Bibliotecas de consulta do Teamcenter carregadas." -ForegroundColor DarkGray }
 
     return $script:TeamcenterSession
 }
@@ -308,7 +315,7 @@ function Get-TeamcenterConnection {
 # Carrega TcSoaQueryTypes.dll e TcSoaQueryStrong.dll (pasta do Importar GD)
 # em $script:TeamcenterQueryAssemblies.
 function Import-TeamcenterQueryAssemblies {
-    if ($Details) { Write-Host "  Iniciando carregamento das bibliotecas de consulta..." -ForegroundColor Cyan }
+    Invoke-DcaDetail { Write-Host "  Iniciando carregamento das bibliotecas de consulta..." -ForegroundColor Cyan }
 
     # Reinicia a lista para nao acumular assemblies de uma carga anterior.
     $script:TeamcenterQueryAssemblies = [System.Collections.Generic.List[object]]::new()
@@ -326,7 +333,7 @@ function Import-TeamcenterQueryAssemblies {
 
             $script:TeamcenterQueryAssemblies.Add($assembly)
 
-            if ($Details) {
+            Invoke-DcaDetail {
                 Write-Host "  Biblioteca de consulta carregada: $name" -ForegroundColor Green
                 Write-Host "    Nome interno: $($assembly.GetName().Name)" -ForegroundColor DarkGray
                 Write-Host "    Local: $($assembly.Location)" -ForegroundColor DarkGray
@@ -404,7 +411,7 @@ function Get-TeamcenterServiceErrors {
         }
     }
     catch {
-        if ($Details) {
+        Invoke-DcaDetail {
             $root = $_.Exception; while ($null -ne $root.InnerException) { $root = $root.InnerException }
             Write-Warn "Nao foi possivel interpretar os erros SOA: $($root.Message)"
         }

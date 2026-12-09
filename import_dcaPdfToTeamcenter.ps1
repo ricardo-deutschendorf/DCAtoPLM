@@ -188,7 +188,7 @@ catch {
 #
 # Os modulos sao carregados por responsabilidade e em uma ordem
 # previsivel:
-#   1. interface do console;
+#   1. funcoes compartilhadas de saida e relatorio;
 #   2. integracao com o PDM;
 #   3. preparacao e apresentacao do plano;
 #   4. pesquisa e selecao dos documentos;
@@ -199,11 +199,11 @@ catch {
 
 $functionFiles =
 @(
-  # Saida e interface.
-  "functions\output_functions.ps1",
+  # Funcoes compartilhadas: saida e interface.
+  "functions\shared_modules\output_functions.ps1",
 
   # Logs da execucao e relatorio CSV do lote.
-  "functions\reporting_functions.ps1",
+  "functions\shared_modules\reporting_functions.ps1",
 
   # PDM: conexao, arquivos, NDT, nomes e cartoes de dados.
   "functions\pdm_modules\pdm_connection.ps1",
@@ -613,7 +613,7 @@ function Show-DcaNdtLinkResult {
       Write-Success "NDT vinculado a Pasta NDT do Processo '$ItemCode'."
     }
     "JaVinculado" {
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host "  O NDT ja estava vinculado ao Processo '$ItemCode'." -ForegroundColor DarkGray
       }
     }
@@ -622,7 +622,7 @@ function Show-DcaNdtLinkResult {
         Write-Warn "O Processo '$ItemCode' foi criado, mas ainda nao foi localizado para receber o vinculo NDT."
       }
       else {
-        if ($Details) { Write-Host "  NDT '$ItemCode' sem Processo." -ForegroundColor DarkGray }
+        Invoke-DcaDetail { Write-Host "  NDT '$ItemCode' sem Processo." -ForegroundColor DarkGray }
       }
     }
     "NaoConfirmado" {
@@ -650,8 +650,6 @@ function Show-DcaDocumentTimes {
     [bool]$DatasetLookupRequired,
     [bool]$Failure
   )
-
-  if (-not $Details) { return }
 
   Write-Host ""
   Write-Host "  $Title" -ForegroundColor Cyan
@@ -938,7 +936,7 @@ function Invoke-DcaMain {
                 }
               )
 
-              if ($Details) {
+              Invoke-DcaDetail {
                 Write-Host (
                   "  Saidas totais da pesquisa: " +
                   $searchOutputs.Count
@@ -1188,7 +1186,7 @@ function Invoke-DcaMain {
           $parsedWordTitle
         }
 
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Host (
             "  Documento Word de XXDA/XXRE interpretado:"
           ) -ForegroundColor Cyan
@@ -1342,7 +1340,7 @@ function Invoke-DcaMain {
         -Value $approverEnvValue `
         -EnvironmentName $approverEnvName
 
-      if ($Details) {
+      Invoke-DcaDetail {
 
         Write-Host (
           "  Campo de aprovador configurado: " +
@@ -1371,7 +1369,7 @@ function Invoke-DcaMain {
         -Value $approvalDateEnvValue `
         -EnvironmentName $approvalDateEnvName
 
-      if ($Details) {
+      Invoke-DcaDetail {
 
         Write-Host (
           "  Campo de data configurado: " +
@@ -1396,7 +1394,7 @@ function Invoke-DcaMain {
       # C. APRESENTAR OS VALORES ENCONTRADOS
       # ========================================================
 
-      if ($Details) {
+      Invoke-DcaDetail {
 
         if (
           [string]::IsNullOrWhiteSpace(
@@ -1626,7 +1624,7 @@ function Invoke-DcaMain {
         $itemNameText =
         $itemCodeFromFile
 
-        if ($Details) {
+        Invoke-DcaDetail {
 
           Write-Warn (
             "Titulo nao encontrado para '$itemCodeFromFile'. " +
@@ -1833,6 +1831,18 @@ function Invoke-DcaMain {
       "  Execute com -Details para mostrar todos os documentos."
     ) -ForegroundColor DarkGray
   }
+
+  if (-not ($Details -or $totalPrepared -le 10)) {
+    # A lista individual fica oculta no console, mas vai completa para o log.
+    for ($index = 0; $index -lt $preparedDocuments.Count; $index++) {
+      $document = $preparedDocuments[$index]
+      Write-DcaLogLine (
+        "  [{0}] {1} | {2} | {3}" -f
+        ($index + 1), $document.ItemCode, $document.ClientRevision, $document.PdmState
+      )
+    }
+  }
+
   if ($Preview) {
 
     Show-DcaImportPlan -Documents $preparedDocuments.ToArray()
@@ -1898,7 +1908,8 @@ function Invoke-DcaMain {
       Get-DcaTypeConfiguration `
         -DocumentType $document.DocumentType `
         -ClientRevision $document.ClientRevision `
-        -TeamcenterEnvironment $script:TeamcenterEnvironment
+        -TeamcenterEnvironment $script:TeamcenterEnvironment `
+        -DocumentKey $document.ItemCode
 
       if ($null -ne $lookupTypeConfiguration) {
 
@@ -1944,7 +1955,7 @@ function Invoke-DcaMain {
       "$expectedTeamcenterRevision"
     )
 
-    if ($Details) {
+    Invoke-DcaDetail {
 
       Write-Info (
         "Revisao documental do PDF: " +
@@ -2232,7 +2243,7 @@ function Invoke-DcaMain {
         "  Codigo: $($processDocument.ItemCode)"
       ) -ForegroundColor White
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host (
           "    Operacao: $($processDocument.RequestedMode)"
         ) -ForegroundColor DarkGray
@@ -2246,7 +2257,7 @@ function Invoke-DcaMain {
         "    Data aprovacao: '$approvalDateDisplay'"
       ) -ForegroundColor Gray
 
-      if ($Details) {
+      Invoke-DcaDetail {
 
         Write-Host (
           "    Destino TC: gd5AprovadorPDM / " +
@@ -2498,7 +2509,7 @@ function Invoke-DcaMain {
 
           if ($existingNdtMatches.Count -eq 0) {
 
-            if ($Details) {
+            Invoke-DcaDetail {
 
               Write-Host (
                 "  Nenhuma Folha NDT existente foi encontrada para " +
@@ -2560,7 +2571,7 @@ function Invoke-DcaMain {
         )
       }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Info "Revisao do Teamcenter localizada."
         $null = Show-DcaTeamcenterRevisionProperties -Revision $teamcenterRevision
         Write-Info "Tipo tecnico: $revisionTypeName"
@@ -2581,7 +2592,7 @@ function Invoke-DcaMain {
         -Outputs $localPdfOutputs `
         -Operation "Confirm-DcaLocalPdf"
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Info "PDF localizado no cache: $localPdfPath"
       }
 
@@ -2618,7 +2629,7 @@ function Invoke-DcaMain {
         throw "O PDF temporario de '$createdCode' esta vazio."
       }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Info "PDF temporario: '$temporaryPdfPath' ($($temporaryPdfFile.Length) bytes)"
       }
 
@@ -2725,7 +2736,7 @@ function Invoke-DcaMain {
           "A importacao nao sera repetida."
         )
 
-        if ($Details) {
+        Invoke-DcaDetail {
 
           Write-Info (
             "Relacao do Dataset existente: " +
@@ -2742,12 +2753,12 @@ function Invoke-DcaMain {
 
         Write-Info "Importando o PDF no Teamcenter..."
 
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Info "Nome do Dataset: '$datasetName'"
           Write-Info "Revisao do Dataset: '$($document.ClientRevision)'"
         }
 
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Info "Caminho enviado ao ImportarPDF: '$temporaryPdfPath'"
         }
 
@@ -2777,7 +2788,7 @@ function Invoke-DcaMain {
         (Get-Date) -
         $pdfImportStartedAt
 
-        if ($Details) {
+        Invoke-DcaDetail {
 
           Write-Info (
             "Retorno do ImportarPDF: " +
@@ -2823,7 +2834,7 @@ function Invoke-DcaMain {
           )
         }
 
-        if ($Details) {
+        Invoke-DcaDetail {
 
           Write-Host (
             "  Verificacao posterior da importacao:"
@@ -2877,7 +2888,8 @@ function Invoke-DcaMain {
         Get-DcaTypeConfiguration `
           -DocumentType $document.DocumentType `
           -ClientRevision $document.ClientRevision `
-          -TeamcenterEnvironment $script:TeamcenterEnvironment
+          -TeamcenterEnvironment $script:TeamcenterEnvironment `
+          -DocumentKey $document.ItemCode
 
         # Le o que realmente existe na revisao depois da importacao.
         $revisionContents =
@@ -3073,7 +3085,7 @@ function Invoke-DcaMain {
           "Workflow de $workflowLabel solicitado."
         )
       }
-      if ($Details) {
+      Invoke-DcaDetail {
         Show-DcaDocumentTimes `
           -Destination $destinationDuration `
           -PdfPreparation $pdfPreparationDuration `
@@ -3116,8 +3128,8 @@ function Invoke-DcaMain {
     # Uma falha neste documento e registrada no lote, mas nao
     # interrompe o processamento dos documentos seguintes.
     catch {
-      $failureTime =
-      Get-Date
+      $failureTime = Get-Date
+      $errorRecord = $_
 
       # Finaliza somente a etapa que estava em andamento quando
       # a falha ocorreu.
@@ -3171,10 +3183,7 @@ function Invoke-DcaMain {
         $workflowStartedAt
       }
 
-      if ($Details) {
-        $errorRecord =
-        $_
-
+      Invoke-DcaDetail {
         $errorLine =
         $errorRecord.InvocationInfo.ScriptLineNumber
 
@@ -3227,7 +3236,7 @@ function Invoke-DcaMain {
         Write-Host ""
       }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Show-DcaDocumentTimes `
           -Title "Tempo ate a falha:" `
           -Destination $destinationDuration `
@@ -3293,7 +3302,7 @@ function Invoke-DcaMain {
       "Erro"                  { $linkNotes[$pendingLink.ItemCode] = "Falha no vinculo" }
     }
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Show-DcaNdtLinkResult -Result $linkResult -ItemCode $pendingLink.ItemCode
     }
   }
@@ -3325,7 +3334,8 @@ function Invoke-DcaMain {
         $revisionConfig = Get-DcaTypeConfiguration `
           -DocumentType $result.DocumentType `
           -ClientRevision $cardRevision `
-          -TeamcenterEnvironment $script:TeamcenterEnvironment 6>$null
+          -TeamcenterEnvironment $script:TeamcenterEnvironment `
+          -DocumentKey $result.ItemCode 6>$null
 
         $sentRevision = ([string]$revisionConfig.TeamcenterRevisionId).Trim()
         if ($sentRevision) { $revision = $sentRevision }
@@ -3342,7 +3352,8 @@ function Invoke-DcaMain {
 
     if (-not $result.Succeeded) {
       $partial = if ($result.ItemCreated) { "(Item criado) " } else { "" }
-      Write-Host "$line FALHOU  $partial$($result.ErrorMessage)" -ForegroundColor Red
+      $shortError = ([string]$result.ErrorMessage -split '\r?\n')[0]
+      Write-Host "$line FALHOU  $partial$shortError" -ForegroundColor Red
       continue
     }
 
@@ -3360,8 +3371,8 @@ function Invoke-DcaMain {
       Write-Host ""
     }
 
-    if ($Details -and $importLocations.ContainsKey($locationKey)) {
-      Show-DcaNdtImportLocation -Location $importLocations[$locationKey]
+    if ($importLocations.ContainsKey($locationKey)) {
+      Invoke-DcaDetail { Show-DcaNdtImportLocation -Location $importLocations[$locationKey] }
     }
   }
 
@@ -3402,7 +3413,7 @@ function Invoke-DcaMain {
   # O resumo e exibido somente no modo Details. Os tempos das
   # etapas representam a soma dos valores registrados em cada
   # documento do lote.
-  if ($Details) {
+  Invoke-DcaDetail {
 
     $batchProcessingFinishedAt =
     Get-Date
@@ -3727,13 +3738,14 @@ try {
 catch {
 
   Write-Failure $_.Exception.Message
+  Write-DcaLogLine -Message ("Stack: " + [string]$_.ScriptStackTrace) -Level "ERRO"
 
   $exitCode =
   1
 }
 finally {
 
-  Stop-DcaExecutionLog
+  Stop-DcaExecutionLog -ExitCode ([int]$exitCode)
 }
 
 exit ([int]$exitCode)

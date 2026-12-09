@@ -80,8 +80,9 @@ Tipos e propriedades são configurados por variáveis de ambiente para os ambien
 DCAtoPLM/
 ├── import_dcaPdfToTeamcenter.ps1
 ├── functions/
-│   ├── output_functions.ps1
-│   ├── reporting_functions.ps1
+│   ├── shared_modules/
+│   │   ├── output_functions.ps1
+│   │   └── reporting_functions.ps1
 │   ├── import_plan_modules/
 │   ├── pdm_modules/
 │   ├── search_modules/
@@ -95,8 +96,7 @@ DCAtoPLM/
 | Arquivo ou pasta | Responsabilidade |
 | --- | --- |
 | `import_dcaPdfToTeamcenter.ps1` | Inicialização, pesquisa, preparação, orquestração e resumo |
-| `functions/output_functions.ps1` | Formatação das mensagens de console |
-| `functions/reporting_functions.ps1` | Log em texto e relatório CSV |
+| `functions/shared_modules/` | Funções compartilhadas de saída e relatórios |
 | `functions/pdm_modules/` | Conexão ao PDM, cartões, arquivos e metadados |
 | `functions/import_plan_modules/` | Preparação do plano, do PDF e dos documentos NDT |
 | `functions/search_modules/` | Pesquisa por código e pasta |
@@ -499,6 +499,10 @@ Cada execução inicia um log em:
 ```text
 DCA_TEMP_FOLDER\logs\DCAtoPLM_<EXECUCAO>.log
 ```
+
+As linhas do log incluem horário e nível (`[INFO]`, `[AVISO]`, `[ERRO]` ou
+`[DET]`). Os detalhes são registrados mesmo sem `-Details`; o cabeçalho inclui
+o contexto da execução e o rodapé informa duração e código de saída.
 
 O relatório é criado em:
 

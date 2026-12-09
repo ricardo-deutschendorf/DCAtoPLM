@@ -87,7 +87,7 @@ function Get-DcaDocumentsFromFolderPath {
 
       if ($documentEntries.Count -eq 0) {
         $useDiskSearch = $true
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Info (
             "O Vault nao retornou arquivos das extensoes " +
             "'$expectedExtensionDescription' diretamente em " +
@@ -150,7 +150,7 @@ function Get-DcaDocumentsFromFolderPath {
       [string]::IsNullOrWhiteSpace($baseName) -or
       [string]::IsNullOrWhiteSpace($fullName)
     ) {
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Warn (
           "Uma entrada foi ignorada porque nao possui " +
           "nome base ou caminho completo."
@@ -178,7 +178,7 @@ function Get-DcaDocumentsFromFolderPath {
         -Path $fullName
 
       if ([string]::IsNullOrWhiteSpace($wordCategory)) {
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Host (
             " Arquivo Office ignorado por estar fora de XXDA/XXRE: " +
             "'$fullName'."
@@ -232,11 +232,13 @@ function Get-DcaDocumentsFromFolderPath {
   $pdmTimer.Stop()
   $folderTotalTimer.Stop()
 
-  if ($documents.Count -eq 0 -and $Details) {
-    Write-Info (
-      "Nenhum arquivo das extensoes '$expectedExtensionDescription' " +
-      "foi encontrado diretamente na pasta '$folderFullName'."
-    )
+    if ($documents.Count -eq 0) {
+    Invoke-DcaDetail {
+      Write-Info (
+        "Nenhum arquivo das extensoes '$expectedExtensionDescription' " +
+        "foi encontrado diretamente na pasta '$folderFullName'."
+      )
+    }
   }
 
   # --- 3. Registrar e acumular os tempos (resumo final com varias pastas) ---

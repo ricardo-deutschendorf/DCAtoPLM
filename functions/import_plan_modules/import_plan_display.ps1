@@ -81,7 +81,8 @@ function Show-DcaImportPlan {
                     $configuration = Get-DcaTypeConfiguration `
                         -DocumentType $document.DocumentType `
                         -ClientRevision $document.ClientRevision `
-                        -TeamcenterEnvironment $environmentName
+                        -TeamcenterEnvironment $environmentName `
+                        -DocumentKey $document.ItemCode
                 }
                 catch { $configurationError = $_.Exception.Message }
             }
@@ -125,7 +126,7 @@ function Show-DcaImportPlan {
     Write-Host "  Nada foi criado ainda. Confira as informacoes abaixo." -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "  Ambiente:   $environmentName" -ForegroundColor $environmentColor
-    if ($Details) { Write-Host "  Servidor:   $serverUrl" -ForegroundColor Gray }
+    Invoke-DcaDetail { Write-Host "  Servidor:   $serverUrl" -ForegroundColor Gray }
     Write-Host "  Documentos: $($planItems.Count)" -ForegroundColor White
 
     # --- Configuracao por tipo (um bloco por tipo de documento) ---
@@ -220,7 +221,7 @@ function Show-DcaImportPlan {
             Write-Host "       ERRO: $($planItem.ConfigurationError)" -ForegroundColor Red
         }
 
-        if ($Details) {
+        Invoke-DcaDetail {
             Write-Host "       Nome:     $($planItem.ItemName)" -ForegroundColor DarkGray
             if ($planItem.RevisionText)     { Write-Host "       Revisao:  $($planItem.RevisionText)" -ForegroundColor DarkGray }
             if ($planItem.WorkflowTemplate) { Write-Host "       Template: $($planItem.WorkflowTemplate)" -ForegroundColor DarkGray }

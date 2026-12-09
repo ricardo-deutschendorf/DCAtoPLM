@@ -125,16 +125,14 @@ function Find-DcaNdtPdfEntry {
     -LiteralPath $ndtPdfFolder `
     -PathType Container
 
-  if (
-    -not $ndtPdfFolderAvailableLocally -and
-    $Details
-  ) {
-
-    Write-Warn (
-      "A pasta Folhas NDT PDF nao esta disponivel no cache local. " +
-      "A pesquisa sera realizada pelo indice do Vault. " +
-      "Caminho esperado: '$ndtPdfFolder'."
-    )
+  if (-not $ndtPdfFolderAvailableLocally) {
+    Invoke-DcaDetail {
+      Write-Warn (
+        "A pasta Folhas NDT PDF nao esta disponivel no cache local. " +
+        "A pesquisa sera realizada pelo indice do Vault. " +
+        "Caminho esperado: '$ndtPdfFolder'."
+      )
+    }
   }
 
   # ============================================================
@@ -148,7 +146,7 @@ function Find-DcaNdtPdfEntry {
 
   $expectedPdfName = $expectedPdfBaseName + ".PDF"
 
-  if ($Details) {
+  Invoke-DcaDetail {
 
     Write-Host "  Associando o PDF da Folha NDT:" -ForegroundColor Cyan
 
@@ -201,7 +199,7 @@ function Find-DcaNdtPdfEntry {
     }
     catch {
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Warn (
           "A pesquisa do PDF NDT pelo Vault falhou: " +
           $_.Exception.Message +
@@ -271,7 +269,7 @@ function Find-DcaNdtPdfEntry {
 
   $selectedPdfEntry = $pdfCandidates[0]
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Success ("PDF da Folha NDT localizado: " + $selectedPdfEntry.FullName)
   }
 

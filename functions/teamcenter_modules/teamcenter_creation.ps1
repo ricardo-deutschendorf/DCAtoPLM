@@ -46,9 +46,13 @@ function New-DcaTeamcenterItem {
   }
 
   # --- 2. Obter a configuracao tecnica do tipo DCA ---
-  $typeConfiguration = Get-DcaTypeConfiguration -DocumentType $DocumentType -ClientRevision $ClientRevision -TeamcenterEnvironment $script:TeamcenterEnvironment
+  $typeConfiguration = Get-DcaTypeConfiguration `
+    -DocumentType $DocumentType `
+    -ClientRevision $ClientRevision `
+    -TeamcenterEnvironment $script:TeamcenterEnvironment `
+    -DocumentKey $SourceCode
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host ""
     Write-Host "  Ambiente Teamcenter: $($typeConfiguration.Environment)" -ForegroundColor Gray
     Write-Host "  Tipo do Item:        $($typeConfiguration.ItemType)" -ForegroundColor Gray
@@ -110,7 +114,7 @@ function New-DcaTeamcenterItem {
   # CreateObjects, direto nas propriedades da revisao (nunca em comentarios ou object_desc).
   if ($DocumentType -notin @("DatasetOnly", "XXDA", "XXRE")) {
 
-    if ($Details) {
+    Invoke-DcaDetail {
       if ($approverClean -eq "") { Write-Host "  Aprovador do PDM: <vazio>" -ForegroundColor DarkGray }
       else {
         Write-Host "  Aprovador do PDM preparado:" -ForegroundColor Cyan
@@ -142,7 +146,7 @@ function New-DcaTeamcenterItem {
 
       $dateParameterType = $toDateStringMethod.GetParameters()[0].ParameterType
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host "  Conversor de data localizado:" -ForegroundColor Cyan
         Write-Host "    Tipo:   $($propertyType.FullName)" -ForegroundColor DarkGray
         Write-Host "    Metodo: $($toDateStringMethod.Name)" -ForegroundColor DarkGray
@@ -161,12 +165,12 @@ function New-DcaTeamcenterItem {
         throw "Nao foi possivel converter a data '$approvalDateClean' com Property.ToDateString: $($root.Message)"
       }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host "  Texto produzido por Property.ToDateString:" -ForegroundColor Cyan
         Write-Host "    '$approvalDateTeamcenter'" -ForegroundColor Yellow
       }
       if ($approvalDateTeamcenter -eq "") { throw "Property.ToDateString retornou uma data vazia para '$approvalDateClean'." }
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host "  Data de aprovacao do PDM para o Teamcenter:" -ForegroundColor Cyan
         Write-Host "    gd5AprovadorPDMData = '$approvalDateTeamcenter'" -ForegroundColor Gray
       }
@@ -179,8 +183,7 @@ function New-DcaTeamcenterItem {
   $revisionInput = New-DcaCreateInputObject -InputType $createInputType -BoName $revisionType -Properties $revisionProperties -IntegerPropertyNames $integerPropertyNames
   if ($null -eq $revisionInput) { throw "revisionInput ficou NULL para o tipo '$revisionType'." }
 
-  if ($Details) {
-    Write-Host "  revisionInput criado: $($revisionInput.GetType().FullName)" -ForegroundColor DarkGray
+  Invoke-DcaDetail {
     Write-Host "  BoName da revisao: $([string]$revisionInput.BoName)" -ForegroundColor DarkGray
     Write-Host "  Propriedades da revisao:" -ForegroundColor Cyan
     foreach ($name in ($revisionInput.StringProps.Keys | Sort-Object)) {
@@ -205,7 +208,7 @@ function New-DcaTeamcenterItem {
     $itemProperties[$clientProperty] = $clientValue
   }
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Propriedades do Item:" -ForegroundColor Cyan
     foreach ($name in ($itemProperties.Keys | Sort-Object)) {
       Write-Host ("    {0} = '{1}'" -f $name, $itemProperties[$name]) -ForegroundColor Gray
@@ -222,7 +225,7 @@ function New-DcaTeamcenterItem {
   $compoundInput = [System.Collections.Hashtable]::new()
   $compoundInput["revision"] = $revisionInputArray
 
-  if ($Details) { Write-Host "  Tipo tecnico do CreateInput: $($itemInput.GetType().FullName)" -ForegroundColor DarkGray }
+  Invoke-DcaDetail { Write-Host "  Tipo tecnico do CreateInput: $($itemInput.GetType().FullName)" -ForegroundColor DarkGray }
   Set-DcaObjectMemberValue -InputObject $itemInput -MemberName "CompoundCreateInput" -Value $compoundInput
 
   # --- 7. Montar a entrada final: CreateIn recebe o Item, que ja leva a revisao ---
@@ -239,10 +242,11 @@ function New-DcaTeamcenterItem {
   $folderInfo = $null
 
   if (([string]$env:DCA_TC_USE_FOLDERS).Trim() -match '^(?i:1|true|sim|yes)$') {
+    Write-DcaLogLine -Message "Iniciando: resolver pasta destino para '$sourceCodeClean'."
     $folderInfo = Get-DcaTargetFolderInfo -DocumentType $DocumentType
     $targetFolder = Get-DcaTeamcenterFolder -FolderInfo $folderInfo
 
-    if ($Details) { Write-Host "  Pasta destino:       $($folderInfo.Name)" -ForegroundColor Gray }
+    Invoke-DcaDetail { Write-Host "  Pasta destino:       $($folderInfo.Name)" -ForegroundColor Gray }
   }
 
   $createInArray = [System.Array]::CreateInstance($createInType, 1)
@@ -264,7 +268,7 @@ function New-DcaTeamcenterItem {
     if ($revisionInternal -notmatch '^[0-9]$') { throw "gd5revinterna possui valor invalido: '$revisionInternal'. Era esperado um digito." }
     if ($finalRevisionId -eq "") { throw "item_revision_id ficou vazio no objeto de revisao antes do CreateObjects." }
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Dados da revisao que serao enviados:" -ForegroundColor Cyan
       Write-Host "    item_revision_id = '$finalRevisionId'" -ForegroundColor Gray
       Write-Host "    gd5revcliente    = '$revisionClient'" -ForegroundColor Gray
@@ -286,6 +290,7 @@ function New-DcaTeamcenterItem {
   $invokeArguments = [object[]]::new(1); $invokeArguments[0] = $createInArray
   $createResponse = $null
 
+  Write-DcaLogLine -Message "Iniciando: criacao e verificacao de duplicidade para '$candidateCode' no Teamcenter."
   try { $createResponse = $createObjectsMethod.Invoke($dataManagementService, $invokeArguments) }
   catch {
     # A mensagem original do servico SOA esta nas excecoes internas.
@@ -293,12 +298,107 @@ function New-DcaTeamcenterItem {
     $errorMessage = $root.Message
 
     if ($errorMessage -match $duplicatePattern) {
-      if ($Details) {
+      $duplicateEntries = [System.Collections.Generic.List[object]]::new()
+      $duplicateLookupError = $null
+      $duplicateTypeErrors = [System.Collections.Generic.List[string]]::new()
+      $duplicateItems = @()
+
+      Write-DcaLogLine -Message "Iniciando: consultar o tipo, revisao e Datasets do Item '$candidateCode'."
+      try {
+        $duplicateItems = @(Find-DcaTeamcenterItemBySavedQuery -ItemCode $candidateCode)
+        if ($duplicateItems.Count -gt 0) {
+          $itemTypesByUid = @{}
+          foreach ($duplicateItem in $duplicateItems) {
+            $itemTypeText = [string]$duplicateItem.ItemType
+            try {
+              $null = Update-DcaTeamcenterObjectProperties `
+                -ModelObject $duplicateItem.Item `
+                -PropertyNames @("object_type")
+              $businessType = Get-TeamcenterModelPropertyText `
+                -ModelObject $duplicateItem.Item `
+                -PropertyName "object_type"
+              if (-not [string]::IsNullOrWhiteSpace($businessType)) {
+                $itemTypeText = $businessType
+              }
+            }
+            catch {
+              $duplicateTypeErrors.Add(
+                "Nao foi possivel carregar o tipo do Item '$($duplicateItem.ItemCode)': $($_.Exception.Message)"
+              )
+            }
+            $itemTypesByUid[[string]$duplicateItem.ObjectUid] = $itemTypeText
+          }
+
+          $getRevisionMethod = Get-TeamcenterMethod `
+            -MethodName "getItemRevisionfromItem" `
+            -ParameterCount 1
+          $duplicateRevisions = @(
+            Get-DcaTeamcenterRevisionCandidates `
+              -Candidates $duplicateItems `
+              -GetRevisionMethod $getRevisionMethod
+          )
+
+          foreach ($duplicateRevision in $duplicateRevisions) {
+            $datasets = @(
+              Show-DcaTeamcenterRevisionDatasets -Revision $duplicateRevision.Revision |
+                Where-Object {
+                [string]$_.TypeName -match '(?i)(Dataset|PDF)' -or
+                [string]$_.BusinessType -match '(?i)(Dataset|PDF)'
+              }
+            )
+            $duplicateEntries.Add([PSCustomObject]@{
+                ItemType = [string]$itemTypesByUid[[string]$duplicateRevision.ObjectUid]
+                RevisionId = [string]$duplicateRevision.RevisionId
+                Datasets = $datasets
+              })
+          }
+        }
+      }
+      catch {
+        $duplicateLookupError = $_.Exception.Message
+      }
+
+      Invoke-DcaDetail {
         Write-Host "  Verificacao de duplicidade:" -ForegroundColor Yellow
         Write-Host "    Codigo:          '$candidateCode'" -ForegroundColor DarkGray
         Write-Host "    Item existente:  True" -ForegroundColor DarkGray
         Write-Host "    Modo solicitado: CreateItem" -ForegroundColor DarkGray
+        Write-Host "    Tipo esperado:   '$itemType'" -ForegroundColor DarkGray
+        Write-Host "    Revisao esperada: '$teamcenterRevisionId' ($revisionType)" -ForegroundColor DarkGray
         Write-Host "    Acao sugerida:   executar com -RecoverExisting" -ForegroundColor DarkGray
+
+        if ($duplicateLookupError) {
+          Write-Host "    Consulta dos detalhes falhou: $duplicateLookupError" -ForegroundColor Yellow
+        }
+        elseif ($duplicateEntries.Count -eq 0) {
+          if ($duplicateItems.Count -eq 0) {
+            Write-Host "    Nenhum Item correspondente foi retornado pela saved query." -ForegroundColor DarkGray
+          }
+          else {
+            Write-Host "    Itens encontrados, mas as revisoes nao puderam ser recuperadas." -ForegroundColor DarkGray
+          }
+        }
+
+        foreach ($typeError in $duplicateTypeErrors) {
+          Write-Host "    $typeError" -ForegroundColor Yellow
+        }
+
+        foreach ($duplicateEntry in $duplicateEntries) {
+          Write-Host "    Tipo encontrado:  $($duplicateEntry.ItemType)" -ForegroundColor DarkGray
+          Write-Host "    Revisao atual:    $($duplicateEntry.RevisionId)" -ForegroundColor DarkGray
+          if ($duplicateEntry.Datasets.Count -eq 0) {
+            Write-Host "    Datasets:         nenhum encontrado" -ForegroundColor DarkGray
+          }
+          else {
+            Write-Host "    Datasets:" -ForegroundColor DarkGray
+            foreach ($dataset in $duplicateEntry.Datasets) {
+              Write-Host (
+                "      {0} | {1} | {2}" -f
+                $dataset.BusinessType, $dataset.ObjectName, $dataset.ObjectString
+              ) -ForegroundColor DarkGray
+            }
+          }
+        }
       }
       throw "O item '$candidateCode' ja existe no Teamcenter. Mensagem original do servidor: $errorMessage"
     }
@@ -390,7 +490,7 @@ function New-DcaTeamcenterItem {
       } | Select-Object -First 1
       if ($null -eq $setPropertiesMethod) { throw "A sobrecarga SetProperties(PropInfo[], string[]) nao foi encontrada." }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host ""
         Write-Host "  Dados que serao aplicados na revisao:" -ForegroundColor Cyan
         Write-Host "    Revisao: $candidateCode/$teamcenterRevisionId" -ForegroundColor Gray
@@ -420,7 +520,7 @@ function New-DcaTeamcenterItem {
       $setPropertiesErrors = @(Get-TeamcenterServiceErrors -ServiceData $setPropertiesServiceData)
       if ($setPropertiesErrors.Count -gt 0) { throw "O Teamcenter rejeitou os dados de aprovacao: $($setPropertiesErrors -join ' | ')" }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         $updatedNames = @($nameValueEntries | ForEach-Object { [string]$_.Name })
         Write-Host "  Propriedades de aprovacao gravadas na revisao ${candidateCode}/${teamcenterRevisionId}: $($updatedNames -join ', ')." -ForegroundColor Green
       }

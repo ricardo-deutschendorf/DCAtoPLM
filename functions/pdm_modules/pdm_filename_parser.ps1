@@ -106,8 +106,7 @@ function ConvertFrom-PdfFileName {
     [string]$DocumentType
   )
 
-  if ($Details) {
-    Write-Host ("  ConvertFrom-PdfFileName carregado de: {0}" -f $MyInvocation.MyCommand.ScriptBlock.File) -ForegroundColor DarkGray
+  Invoke-DcaDetail {
     Write-Host ("  DocumentType recebido: '{0}'" -f $DocumentType) -ForegroundColor DarkGray
   }
 

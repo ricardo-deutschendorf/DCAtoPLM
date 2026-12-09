@@ -57,7 +57,7 @@ function Resolve-DcaNdtSelectedFiles {
         Add-Member -InputObject $SelectedDocument -NotePropertyName $name -NotePropertyValue $extras[$name] -Force
     }
 
-    if ($Details) {
+    Invoke-DcaDetail {
         Write-Host "  Arquivos associados ao DCA NDT:" -ForegroundColor Cyan
         @(
             "    Desenho: '$($drawingEntry.FullName)'"

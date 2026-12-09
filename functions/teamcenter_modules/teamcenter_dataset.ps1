@@ -94,7 +94,7 @@ function Show-DcaTeamcenterRevisionDatasets {
   if ($null -eq $getPropertyMethod) { throw "O metodo GetProperty(string) nao foi encontrado no objeto de revisao '$revisionTypeName'." }
 
   # --- 5. Ler os objetos de cada relacao ---
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-AnimatedLine ""
     Write-Host "  Diagnostico das relacoes da revisao:" -ForegroundColor Cyan
     Write-Host "  Tipo da revisao: $revisionTypeName" -ForegroundColor DarkGray
@@ -104,13 +104,13 @@ function Show-DcaTeamcenterRevisionDatasets {
   $foundObjects = [System.Collections.Generic.List[object]]::new()
 
   foreach ($relationName in $relationPropertyNames) {
-    if ($Details) { Write-Host "  Relacao: $relationName" -ForegroundColor White }
+    Invoke-DcaDetail { Write-Host "  Relacao: $relationName" -ForegroundColor White }
 
     try {
       $propertyObject = $getPropertyMethod.Invoke($Revision, @([string]$relationName))
 
       if ($null -eq $propertyObject) {
-        if ($Details) { Write-Host "    Propriedade nao disponivel." -ForegroundColor DarkGray }
+        Invoke-DcaDetail { Write-Host "    Propriedade nao disponivel." -ForegroundColor DarkGray }
         continue
       }
 
@@ -127,19 +127,21 @@ function Show-DcaTeamcenterRevisionDatasets {
           Select-Object -First 1
 
         if ($null -ne $arrayValueMethod) { $relatedObjects = @($arrayValueMethod.Invoke($propertyObject, @())) }
-        elseif ($Details) {
-          Write-Host "    O tipo da propriedade nao disponibiliza um array de objetos relacionados." -ForegroundColor DarkGray
-          Write-Host "    Tipo da propriedade: $($propertyObject.GetType().FullName)" -ForegroundColor DarkGray
+        else {
+          Invoke-DcaDetail {
+            Write-Host "    O tipo da propriedade nao disponibiliza um array de objetos relacionados." -ForegroundColor DarkGray
+            Write-Host "    Tipo da propriedade: $($propertyObject.GetType().FullName)" -ForegroundColor DarkGray
+          }
         }
       }
 
       $relatedObjects = @($relatedObjects | Where-Object { $null -ne $_ })
 
       if ($relatedObjects.Count -eq 0) {
-        if ($Details) { Write-Host "    Nenhum objeto relacionado." -ForegroundColor DarkGray }
+        Invoke-DcaDetail { Write-Host "    Nenhum objeto relacionado." -ForegroundColor DarkGray }
         continue
       }
-      if ($Details) { Write-Host "    Objetos encontrados: $($relatedObjects.Count)" -ForegroundColor Green }
+      Invoke-DcaDetail { Write-Host "    Objetos encontrados: $($relatedObjects.Count)" -ForegroundColor Green }
 
       # Carrega as propriedades que identificam os objetos relacionados e comparam os Datasets.
       try {
@@ -159,7 +161,7 @@ function Show-DcaTeamcenterRevisionDatasets {
         }
       }
       catch {
-        if ($Details) {
+        Invoke-DcaDetail {
           $root = $_.Exception; while ($null -ne $root.InnerException) { $root = $root.InnerException }
           Write-Warn "Nao foi possivel carregar todas as propriedades dos objetos relacionados: $($root.Message)"
         }
@@ -173,7 +175,7 @@ function Show-DcaTeamcenterRevisionDatasets {
         $relatedId = Get-TeamcenterModelPropertyText -ModelObject $related -PropertyName "object_string"
         $relatedBusinessType = Get-TeamcenterModelPropertyText -ModelObject $related -PropertyName "object_type"
 
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Host "    Tipo tecnico: $relatedTypeName" -ForegroundColor Gray
           if (-not [string]::IsNullOrWhiteSpace([string]$relatedBusinessType)) { Write-Host "    Tipo Teamcenter: '$relatedBusinessType'" -ForegroundColor Gray }
           Write-Host "    Nome: '$relatedName'" -ForegroundColor Gray
@@ -193,7 +195,7 @@ function Show-DcaTeamcenterRevisionDatasets {
     }
     catch {
       $root = $_.Exception; while ($null -ne $root.InnerException) { $root = $root.InnerException }
-      if ($Details) { Write-Host "    Nao foi possivel ler: $($root.Message)" -ForegroundColor DarkGray }
+      Invoke-DcaDetail { Write-Host "    Nao foi possivel ler: $($root.Message)" -ForegroundColor DarkGray }
     }
   }
 
@@ -220,14 +222,14 @@ function Test-DcaTeamcenterDatasetExists {
       Where-Object { [string]$_.TypeName -match '(?i)(Dataset|PDF)' -or [string]$_.BusinessType -match '(?i)(Dataset|PDF)' }
   )
 
-  if ($Details) { Write-Host "  Datasets encontrados na revisao: $($datasetCandidates.Count)" -ForegroundColor DarkGray }
+  Invoke-DcaDetail { Write-Host "  Datasets encontrados na revisao: $($datasetCandidates.Count)" -ForegroundColor DarkGray }
 
   # A comparacao usa o nome e o object_string; DatasetRevision so e registrada no retorno.
   foreach ($candidate in $datasetCandidates) {
     $foundName = ([string]$candidate.ObjectName).Trim()
     $foundString = ([string]$candidate.ObjectString).Trim()
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Comparando Dataset:" -ForegroundColor DarkGray
       Write-Host "    Esperado: '$datasetNameClean'" -ForegroundColor DarkGray
       Write-Host "    Encontrado: '$foundName'" -ForegroundColor DarkGray
@@ -273,7 +275,7 @@ function Import-TeamcenterPdf {
   )
 
   # --- 1. Validar a revisao e o arquivo PDF ---
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Diagnostico inicial de Import-TeamcenterPdf:" -ForegroundColor Cyan
     Write-Host "    ItemCode: '$ItemCode'" -ForegroundColor DarkGray
     Write-Host "    DatasetName: '$DatasetName'" -ForegroundColor DarkGray
@@ -316,7 +318,7 @@ function Import-TeamcenterPdf {
   #        (4) objeto de revisao, (5) indicador booleano exigido pelo importador ---
   $importMethod = Get-TeamcenterMethod -MethodName "ImportarPDF" -ParameterCount 5
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Assinatura selecionada de ImportarPDF:" -ForegroundColor Cyan
     $importParameters = $importMethod.GetParameters()
     for ($i = 0; $i -lt $importParameters.Count; $i++) {
@@ -332,7 +334,7 @@ function Import-TeamcenterPdf {
   $invokeArguments[3] = $Revision
   $invokeArguments[4] = [bool]$true
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Dados enviados ao ImportarPDF:" -ForegroundColor Cyan
     Write-Host "    Dataset ID:       '$datasetId'" -ForegroundColor Gray
     Write-Host "    Dataset Revision: '$datasetRevisionClean'" -ForegroundColor Gray
@@ -415,7 +417,7 @@ function Import-DcaNdtDrawing {
 
     $vaultDrawingHash = (Get-FileHash -LiteralPath $drawingPath -Algorithm SHA256 -ErrorAction Stop).Hash
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Conferencia do desenho SLDDRW:" -ForegroundColor Cyan
       Write-Host ("    Cache local antes da consulta: {0}" -f $(if ($localDrawingExists) { "encontrado" } else { "nao encontrado" })) -ForegroundColor DarkGray
       Write-Host "    Versao retornada pelo Vault:   '$fileVersion'" -ForegroundColor DarkGray
@@ -438,7 +440,7 @@ function Import-DcaNdtDrawing {
   }
   elseif ($localDrawingExists) {
     $drawingPath = $drawingSourcePath
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Warn "O Vault nao esta disponivel; usando o SLDDRW do cache local sem comparacao com a versao mais recente."
       Write-Host "    Arquivo usado: '$drawingPath'" -ForegroundColor DarkGray
       Write-Host "    SHA256 local:   '$localDrawingHash'" -ForegroundColor DarkGray
@@ -474,7 +476,7 @@ function Import-DcaNdtDrawing {
 
   Write-Info "Importando o desenho NDT..."
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Dados enviados ao ImportarOffice:" -ForegroundColor Cyan
     Write-Host "    Dataset ID:       '$DatasetName'" -ForegroundColor DarkGray
     Write-Host "    Dataset Revision: '$DatasetRevision'" -ForegroundColor DarkGray
@@ -509,7 +511,7 @@ function Import-DcaNdtDrawing {
   if ($drawingDatasets.Count -eq 0) { throw "O ImportarOffice nao anexou um Dataset de desenho para '$DatasetName'." }
 
   $importResultText = ([string]$importResult).Trim()
-  if ($Details) { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
+  Invoke-DcaDetail { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
 
   # Sucesso real: "Sim" + espacos + "Dataset criado no Teamcenter".
   if ($importResultText -notmatch '(?i)^sim\b') { throw "O ImportarOffice nao criou o Dataset de '$DatasetName'. Retorno: '$importResultText'." }
@@ -654,12 +656,12 @@ function Add-DcaNdtDrawingToProcessFolder {
     if ($null -eq $drawingDataset) { throw "O Dataset '$datasetType' nao foi encontrado na revisao da Folha NDT." }
 
     # --- 2. DCA Processo de mesmo codigo, escolhido pelo tipo do Item ---
-    if ($Details) { Write-Host "  Procurando o DCA Processo '$processCode' para vincular o desenho NDT..." -ForegroundColor Cyan }
+    Invoke-DcaDetail { Write-Host "  Procurando o DCA Processo '$processCode' para vincular o desenho NDT..." -ForegroundColor Cyan }
 
     $processMatch = Find-DcaProcessRevisionByCode -ItemCode $processCode
 
     if ($null -eq $processMatch -or $null -eq $processMatch.Revision) {
-      if ($Details) { Write-Host "  Sem DCA Processo para '$processCode'." -ForegroundColor DarkGray }
+      Invoke-DcaDetail { Write-Host "  Sem DCA Processo para '$processCode'." -ForegroundColor DarkGray }
       return [PSCustomObject]@{ Status = "ProcessoNaoEncontrado" }
     }
 
@@ -683,7 +685,7 @@ function Add-DcaNdtDrawingToProcessFolder {
     $existingObjects = @(Show-DcaTeamcenterRevisionDatasets -Revision $processRevision -RelationNames @($RelationName))
 
     if (@($existingObjects | Where-Object { & $matchesDrawing $_ }).Count -gt 0) {
-      if ($Details) { Write-Host "  O desenho NDT ja esta vinculado a Pasta NDT do Processo '$processCode/$processRevisionId'." -ForegroundColor DarkGray }
+      Invoke-DcaDetail { Write-Host "  O desenho NDT ja esta vinculado a Pasta NDT do Processo '$processCode/$processRevisionId'." -ForegroundColor DarkGray }
       return [PSCustomObject]@{ Status = "JaVinculado"; Target = "$processCode/$processRevisionId" }
     }
 
@@ -694,7 +696,7 @@ function Add-DcaNdtDrawingToProcessFolder {
     $objectsAfter = @(Show-DcaTeamcenterRevisionDatasets -Revision $processRevision -RelationNames @($RelationName))
 
     if (@($objectsAfter | Where-Object { & $matchesDrawing $_ }).Count -gt 0) {
-      if ($Details) { Write-Host "  O desenho NDT foi vinculado a Pasta NDT do Processo '$processCode/$processRevisionId'." -ForegroundColor DarkGray }
+      Invoke-DcaDetail { Write-Host "  O desenho NDT foi vinculado a Pasta NDT do Processo '$processCode/$processRevisionId'." -ForegroundColor DarkGray }
       return [PSCustomObject]@{ Status = "Vinculado"; Target = "$processCode/$processRevisionId" }
     }
 
@@ -721,7 +723,7 @@ function Find-DcaProcessRevisionByCode {
   # 0. Processo criado nesta execucao.
   if ($null -ne $script:DcaCreatedProcessRevisions -and
     $script:DcaCreatedProcessRevisions.ContainsKey($codeClean)) {
-    if ($Details) { Write-Host "  Processo '$codeClean' reaproveitado da criacao desta execucao." -ForegroundColor DarkGray }
+    Invoke-DcaDetail { Write-Host "  Processo '$codeClean' reaproveitado da criacao desta execucao." -ForegroundColor DarkGray }
     return $script:DcaCreatedProcessRevisions[$codeClean]
   }
 
@@ -745,7 +747,7 @@ function Find-DcaProcessRevisionByCode {
     $null = @(Update-DcaModelObjectProperties -ModelObject $CandidateItem -PropertyNames @("object_type"))
     $candidateType = & $normalizeType (Get-TeamcenterModelPropertyText -ModelObject $CandidateItem -PropertyName "object_type")
 
-    if ($Details) { Write-Host "  Candidato a Processo: tipo '$candidateType' (esperado '$expectedType')." -ForegroundColor DarkGray }
+    Invoke-DcaDetail { Write-Host "  Candidato a Processo: tipo '$candidateType' (esperado '$expectedType')." -ForegroundColor DarkGray }
     if ($candidateType -ne $expectedType) { return $null }
 
     $candidateRevision = Get-TeamcenterRevision -Item $CandidateItem
@@ -762,7 +764,7 @@ function Find-DcaProcessRevisionByCode {
     }
   }
   catch {
-    if ($Details) { Write-Warn "A saved query falhou para '$codeClean': $($_.Exception.Message)" }
+    Invoke-DcaDetail { Write-Warn "A saved query falhou para '$codeClean': $($_.Exception.Message)" }
   }
 
   # 2. getItem(codigo, empresa): a empresa (gd5client) separa o Processo de um
@@ -775,7 +777,7 @@ function Find-DcaProcessRevisionByCode {
   ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
 
   foreach ($company in $companies) {
-    if ($Details) { Write-Host "  Tentando getItem para '$codeClean', empresa '$company'..." -ForegroundColor DarkGray }
+    Invoke-DcaDetail { Write-Host "  Tentando getItem para '$codeClean', empresa '$company'..." -ForegroundColor DarkGray }
 
     try { $companyItem = $getItem.Invoke($null, @([string]$codeClean, [string]$company)) }
     catch { continue }
@@ -820,7 +822,7 @@ function Find-DcaNdtRevisionsByCode {
 
     $candidateType = & $normalizeType (Get-TeamcenterModelPropertyText -ModelObject $candidateItem -PropertyName "object_type")
 
-    if ($Details) { Write-Host "  Candidato NDT '$($candidate.ObjectUid)': tipo '$candidateType' (esperado '$expectedType')." -ForegroundColor DarkGray }
+    Invoke-DcaDetail { Write-Host "  Candidato NDT '$($candidate.ObjectUid)': tipo '$candidateType' (esperado '$expectedType')." -ForegroundColor DarkGray }
 
     if ($candidateType -ne $expectedType) { continue }
 
@@ -955,7 +957,7 @@ function Import-DcaWordDocument {
 
   Write-Info "Importando o documento $officeKind..."
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Dados enviados ao ImportarOffice ($officeKind):" -ForegroundColor Cyan
     Write-Host "    Dataset ID:       '$DatasetName'" -ForegroundColor DarkGray
     Write-Host "    Dataset Revision: '$DatasetRevision'" -ForegroundColor DarkGray
@@ -981,7 +983,7 @@ function Import-DcaWordDocument {
   }
 
   $importResultText = ([string]$importResult).Trim()
-  if ($Details) { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
+  Invoke-DcaDetail { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
   if ($importResultText -notmatch '(?i)^sim\b') {
     throw "O ImportarOffice falhou ao criar o Dataset '$DatasetName' para '$($wordFile.Name)'. Tipo: '$datasetType'. Ferramenta: '$toolUsed'. Referencia: '$reference'. Retorno: '$importResultText'."
   }

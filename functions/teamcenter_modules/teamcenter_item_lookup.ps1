@@ -64,7 +64,7 @@ function Test-DcaTeamcenterRevisionType {
 
   if ($actual -ieq $expected) { return $true }
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Revisao ignorada: tipo '$actual' difere de '$expected'." -ForegroundColor DarkGray
   }
   return $false
@@ -188,7 +188,7 @@ function Test-DcaTeamcenterItemExists {
   $method = Get-TeamcenterMethod -MethodName "Load_Item" -ParameterCount 1
 
   try {
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Consultando Item '$itemCodeClean'..." -ForegroundColor DarkGray
     }
 
@@ -322,7 +322,7 @@ function Find-DcaTeamcenterItemBySavedQuery {
   $inputArray = [System.Array]::CreateInstance($inputType, 1)
   $inputArray.SetValue($queryInput, 0)
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  Executando saved query Item_Name_or_ID:" -ForegroundColor Cyan
     Write-Host "    Campo: Item ID" -ForegroundColor DarkGray
     Write-Host "    Valor: '$itemCodeClean'" -ForegroundColor DarkGray
@@ -345,7 +345,7 @@ function Find-DcaTeamcenterItemBySavedQuery {
     }
   )
 
-  if ($Details) {
+  Invoke-DcaDetail {
     Write-Host "  UIDs retornados pela saved query: $($objectUids.Count)" -ForegroundColor DarkGray
   }
   if ($objectUids.Count -eq 0) { return @() }
@@ -404,7 +404,7 @@ function Find-DcaTeamcenterItemBySavedQuery {
       )
     }
     catch {
-      if ($Details) {
+      Invoke-DcaDetail {
         $rootException = Get-DcaTeamcenterRootException $_.Exception
         Write-Warn "Nao foi possivel carregar as propriedades do objeto '$objectUid': $($rootException.Message)"
       }
@@ -413,7 +413,7 @@ function Find-DcaTeamcenterItemBySavedQuery {
     $foundCode = Get-TeamcenterModelPropertyText -ModelObject $item -PropertyName "item_id"
     $foundName = Get-TeamcenterModelPropertyText -ModelObject $item -PropertyName "object_name"
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Objeto retornado pela saved query:" -ForegroundColor DarkGray
       Write-Host "    UID:  $objectUid" -ForegroundColor DarkGray
       Write-Host "    Tipo: $($item.GetType().FullName)" -ForegroundColor DarkGray
@@ -429,8 +429,10 @@ function Find-DcaTeamcenterItemBySavedQuery {
           Item = $item
         })
     }
-    elseif ($Details) {
-      Write-Warn "O objeto foi descartado porque o item_id '$foundCode' difere de '$itemCodeClean'."
+    else {
+      Invoke-DcaDetail {
+        Write-Warn "O objeto foi descartado porque o item_id '$foundCode' difere de '$itemCodeClean'."
+      }
     }
   }
 
@@ -463,7 +465,7 @@ function Get-DcaTeamcenterRevisionCandidates {
       )
 
       if ($null -eq $revision) {
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Warn (
             "Nenhuma revisao foi retornada para " +
             "'$($candidate.ItemCode)' com UID " +
@@ -498,7 +500,7 @@ function Get-DcaTeamcenterRevisionCandidates {
       )
     }
     catch {
-      if ($Details) {
+      Invoke-DcaDetail {
         $rootException = Get-DcaTeamcenterRootException $_.Exception
 
         Write-Warn (
@@ -589,7 +591,7 @@ function Select-DcaTeamcenterRevisionCandidate {
       $suffix
     ) -ForegroundColor $color
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host (
         "      UID: $($candidate.ObjectUid)"
       ) -ForegroundColor DarkGray
@@ -682,7 +684,7 @@ function Find-DcaTeamcenterItemRevision {
     )
   }
   catch {
-    if ($Details) {
+    Invoke-DcaDetail {
       $rootError = Get-DcaTeamcenterRootException $_.Exception
       Write-Warn "Load_Item falhou para '$itemCodeClean': $($rootError.Message)"
     }
@@ -715,7 +717,7 @@ function Find-DcaTeamcenterItemRevision {
     foreach ($company in $companies) {
       $display = if ([string]::IsNullOrWhiteSpace($company)) { "(vazio)" } else { $company }
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Host "  Tentando getItem para '$itemCodeClean', empresa '$display'..." -ForegroundColor DarkGray
       }
 
@@ -725,13 +727,13 @@ function Find-DcaTeamcenterItemRevision {
         )
 
         if ($null -eq $item) {
-          if ($Details) {
+          Invoke-DcaDetail {
             Write-Host "  Nenhum Item retornado com empresa '$display'." -ForegroundColor DarkGray
           }
           continue
         }
 
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Host "  Item localizado com empresa '$display'." -ForegroundColor Green
         }
 
@@ -740,7 +742,7 @@ function Find-DcaTeamcenterItemRevision {
         )
 
         if ($null -eq $revision) {
-          if ($Details) {
+          Invoke-DcaDetail {
             Write-Warn "O Item foi localizado com empresa '$display', mas nenhuma revisao foi retornada."
           }
 
@@ -748,14 +750,14 @@ function Find-DcaTeamcenterItemRevision {
           continue
         }
 
-        if ($Details) {
+        Invoke-DcaDetail {
           Write-Host "  Revisao localizada com empresa '$display'." -ForegroundColor Green
         }
 
         break
       }
       catch {
-        if ($Details) {
+        Invoke-DcaDetail {
           $rootError = Get-DcaTeamcenterRootException $_.Exception
           Write-Warn "getItem falhou com empresa '$display': $($rootError.Message)"
         }
@@ -809,7 +811,7 @@ function Find-DcaTeamcenterItemRevision {
     catch {
       $rootError = Get-DcaTeamcenterRootException $_.Exception
 
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Warn "Falha ao obter informacoes do destino pela saved query: $($rootError.Message)"
       }
 
@@ -856,7 +858,7 @@ function Find-DcaTeamcenterItemRevision {
       -ModelObject $revision `
       -PropertyNames @("item_revision_id", "object_name", "object_string")
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Propriedades da revisao carregadas para validacao." -ForegroundColor DarkGray
     }
   }

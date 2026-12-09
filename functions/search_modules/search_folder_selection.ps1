@@ -67,13 +67,13 @@ function Select-DcaDocumentsFromFolder {
             Write-Host ("  [{0}] {1}" -f ($i + 1), $code) -ForegroundColor White
             Write-Host "       Nome:    $title" -ForegroundColor Gray
             Write-Host "       Revisao: $revision" -ForegroundColor Gray
-            if ($Details) {
+            Invoke-DcaDetail {
                 $revisionSource = [string]$document.RevisionSource
                 if ([string]::IsNullOrWhiteSpace($revisionSource)) { $revisionSource = "nome do arquivo" }
                 Write-Host "       Fonte:   $revisionSource" -ForegroundColor DarkGray
             }
             Write-Host "       Estado:  $state" -ForegroundColor $stateColor
-            if ($Details) {
+            Invoke-DcaDetail {
                 Write-Host "       PDF:     $($document.File.Name)" -ForegroundColor DarkGray
                 Write-Host "       Local:   $($document.File.FullName)" -ForegroundColor DarkGray
             }

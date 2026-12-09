@@ -25,6 +25,29 @@ function Get-DcaClientRevisionInfo {
   return [PSCustomObject]@{ Original = $value; Revision = $revision }
 }
 
+function Invoke-DcaTypeConfigurationDetail {
+  param(
+    [string]$Key,
+    [Parameter(Mandatory)]
+    [scriptblock]$Block
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Key)) {
+    Invoke-DcaDetail -Block $Block
+    return
+  }
+
+  if ($null -eq $script:DcaTypeConfigurationLoggedKeys) {
+    $script:DcaTypeConfigurationLoggedKeys = @{}
+  }
+  if ($script:DcaTypeConfigurationLoggedKeys.ContainsKey($Key)) {
+    return
+  }
+
+  Invoke-DcaDetail -Block $Block
+  $script:DcaTypeConfigurationLoggedKeys[$Key] = $true
+}
+
 # Retorna a configuracao tecnica para criar o Item e a revisao: tipos, propriedade
 # e valor do cliente, item_revision_id e propriedades adicionais da revisao.
 # Depende do ambiente ativo, do tipo do documento e da revisao do PDF ou do cartao.
@@ -39,7 +62,8 @@ function Get-DcaTypeConfiguration {
       "XXRE"
     )][string]$DocumentType,
     [string]$ClientRevision,
-    [ValidateSet("Teste", "Processo")][string]$TeamcenterEnvironment
+    [ValidateSet("Teste", "Processo")][string]$TeamcenterEnvironment,
+    [string]$DocumentKey
   )
 
   # --- 1. Determinar o ambiente (parametro > sessao conectada > .env) ---
@@ -49,6 +73,16 @@ function Get-DcaTypeConfiguration {
   }
   if ($TeamcenterEnvironment -notin @("Teste", "Processo")) {
     throw "O ambiente do Teamcenter nao foi identificado. Ambiente recebido: '$TeamcenterEnvironment'."
+  }
+  $diagnosticKey = if ([string]::IsNullOrWhiteSpace($DocumentKey)) {
+    ""
+  }
+  else {
+    "{0}|{1}|{2}|{3}" -f
+      $TeamcenterEnvironment,
+      $DocumentType,
+      $DocumentKey.Trim().ToUpperInvariant(),
+      ([string]$ClientRevision).Trim().ToUpperInvariant()
   }
 
   # --- 2. Ler os tipos do ambiente: DCA_TC_<PROCESS|TEST>_<ORIGINAL|PROCESS|STANDARD|NDT>_<campo> ---
@@ -137,7 +171,7 @@ function Get-DcaTypeConfiguration {
     # As revisoes completas, como 03033 ou --0, sao o identificador da revisao.
     $revisionId = $raw
 
-    if ($Details) {
+    Invoke-DcaTypeConfigurationDetail -Key $diagnosticKey -Block {
       Write-Host "  Revisao recebida do cartao: [$raw]" -ForegroundColor DarkGray
       Write-Host "  Revisao cliente: [$clientRevision]" -ForegroundColor DarkGray
       Write-Host "  Revisao interna: [$internalRevision]" -ForegroundColor DarkGray
@@ -166,7 +200,7 @@ function Get-DcaTypeConfiguration {
       throw "A revisao da Folha NDT possui caracteres invalidos: '$ndtRevision'. Sao aceitos letras, numeros, ponto e hifen."
     }
 
-    if ($Details) {
+    Invoke-DcaTypeConfigurationDetail -Key $diagnosticKey -Block {
       Write-Host "  Configuracao da Folha NDT:" -ForegroundColor Cyan
       Write-Host "    Tipo do Item:    '$itemType'" -ForegroundColor DarkGray
       Write-Host "    Tipo da Revisao: '$revisionType'" -ForegroundColor DarkGray
@@ -197,7 +231,7 @@ function Get-DcaTypeConfiguration {
     if ($standardRevision -eq "") { throw "A revisao da Norma Externa ficou vazia." }
     if ($standardRevision -notmatch '^[A-Z0-9.-]{1,20}$') { throw "A revisao da Norma Externa possui formato invalido: '$standardRevision'." }
 
-    if ($Details) {
+    Invoke-DcaTypeConfigurationDetail -Key $diagnosticKey -Block {
       Write-Host "  Revisao documental da Norma Externa: [$standardRevision]" -ForegroundColor DarkGray
       Write-Host "  Revision ID usado no Teamcenter: [$standardRevision]" -ForegroundColor Cyan
     }
@@ -257,7 +291,7 @@ function Get-DcaTypeConfiguration {
       )
     }
 
-    if ($Details) {
+    Invoke-DcaTypeConfigurationDetail -Key $diagnosticKey -Block {
       Write-Host (
         "  Configuracao do documento ${DocumentType}:"
       ) -ForegroundColor Cyan
@@ -399,7 +433,7 @@ function Get-DcaCreatedObjects {
     }
   }
 
-  if ($Details) { Write-Host "  Quantidade de objetos criados: $($createdObjects.Count)" -ForegroundColor DarkGray }
+  Invoke-DcaDetail { Write-Host "  Quantidade de objetos criados: $($createdObjects.Count)" -ForegroundColor DarkGray }
 
   return $createdObjects.ToArray()
 }

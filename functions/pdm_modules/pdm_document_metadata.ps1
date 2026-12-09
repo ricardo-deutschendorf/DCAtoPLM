@@ -91,7 +91,7 @@ function Update-DcaMatchDescriptionFromCard {
   # Cartao sem valor utilizavel: mantem o titulo anterior.
   if ([string]::IsNullOrWhiteSpace($cardDescription)) {
     Set-DcaMatchSource $Match "DescriptionSource" "cartao vazio"
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Warn (
         "A descricao do cartao esta vazia em '$($Match.File.Name)'. " +
         "Variavel(is): '$($variableNames -join "', '")'."
@@ -105,7 +105,7 @@ function Update-DcaMatchDescriptionFromCard {
   Set-DcaMatchSource $Match "CardDescription" $cardDescription
   Set-DcaMatchSource $Match "DescriptionSource" "cartao de dados"
 
-  if ($Details) { Write-Host "  Descricao do cartao: '$cardDescription'" -ForegroundColor Cyan }
+  Invoke-DcaDetail { Write-Host "  Descricao do cartao: '$cardDescription'" -ForegroundColor Cyan }
 }
 
 function Update-DcaMatchRevisionFromCard {
@@ -117,7 +117,7 @@ function Update-DcaMatchRevisionFromCard {
 
   $variableNames = @(Get-DcaCardRevisionVariableNames -DocumentType ([string]$Match.DocumentType))
 
-  if ($Details) {
+  Invoke-DcaDetail {
     $display = if ($variableNames.Count -gt 0) { $variableNames -join ", " } else { "<nenhuma>" }
     Write-Host "  Variaveis de revisao configuradas: $display" -ForegroundColor DarkGray
   }
@@ -125,7 +125,7 @@ function Update-DcaMatchRevisionFromCard {
   if ($variableNames.Count -gt 0) {
     $cardRevision = Get-DcaPdmVariableValue -Entry $Match.File -VariableNames $variableNames
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-Host "  Cartao de dados: $($Match.File.Name)" -ForegroundColor Cyan
       Write-Host "    Variavel(is) testada(s): $($variableNames -join ', ')" -ForegroundColor DarkGray
       if ([string]::IsNullOrWhiteSpace([string]$cardRevision)) {
@@ -142,19 +142,21 @@ function Update-DcaMatchRevisionFromCard {
       $revisionSource = "cartao de dados"
     }
   }
-  elseif ($Details) {
-    # Sem variavel configurada: indica qual propriedade falta no .env.
-    $configurationName = switch ($Match.DocumentType) {
-      "Original"                   { "DCA_PDM_VAR_ORIGINAL_REVISION" }
-      { $_ -in "Processo", "NDT" } { "DCA_PDM_VAR_PROCESS_REVISION" }
-      "NormaExterna"               { "DCA_PDM_VAR_STANDARD_REVISION" }
-      "DatasetOnly"                { "DCA_PDM_VAR_DATASET_REVISION" }
-      "XXDA"                       { "DCA_PDM_VAR_XXDA_REVISION" }
-      "XXRE"                       { "DCA_PDM_VAR_XXRE_REVISION" }
-      default { "a variavel de revisao correspondente" }
+  else {
+    Invoke-DcaDetail {
+      # Sem variavel configurada: indica qual propriedade falta no .env.
+      $configurationName = switch ($Match.DocumentType) {
+        "Original"                   { "DCA_PDM_VAR_ORIGINAL_REVISION" }
+        { $_ -in "Processo", "NDT" } { "DCA_PDM_VAR_PROCESS_REVISION" }
+        "NormaExterna"               { "DCA_PDM_VAR_STANDARD_REVISION" }
+        "DatasetOnly"                { "DCA_PDM_VAR_DATASET_REVISION" }
+        "XXDA"                       { "DCA_PDM_VAR_XXDA_REVISION" }
+        "XXRE"                       { "DCA_PDM_VAR_XXRE_REVISION" }
+        default { "a variavel de revisao correspondente" }
+      }
+      Write-Warn "Nenhuma variavel de revisao do cartao foi configurada para o tipo '$($Match.DocumentType)'."
+      Write-Host "  Configure $configurationName no arquivo .env." -ForegroundColor DarkGray
     }
-    Write-Warn "Nenhuma variavel de revisao do cartao foi configurada para o tipo '$($Match.DocumentType)'."
-    Write-Host "  Configure $configurationName no arquivo .env." -ForegroundColor DarkGray
   }
 
   Set-DcaMatchSource $Match "FileRevision" $fileRevision

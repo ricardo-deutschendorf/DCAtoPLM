@@ -39,7 +39,7 @@ function Get-DcaPdmFileState {
         return $state
     }
     catch {
-        if ($Details) {
+        Invoke-DcaDetail {
             Write-Warn "Nao foi possivel consultar o estado no PDM para '$filePath': $($_.Exception.GetBaseException().Message)"
         }
         return $null
@@ -87,7 +87,7 @@ function Get-DcaPdmCardVariableValue {
                 }
             }
             catch {
-                if ($Details) {
+                Invoke-DcaDetail {
                     $display = if ($configuration) { $configuration } else { "<vazia>" }
                     Write-Host (
                         "  GetVarFromDb nao leu '$name' na configuracao '$display': " +
@@ -155,13 +155,13 @@ function Get-DcaPdmVariableValue {
         # --- 2. Localizar o arquivo e abrir o cartao ---
         $pdmFile = $vault.GetFileFromPath($filePath, [ref]$parentFolder)
         if ($null -eq $pdmFile) {
-            if ($Details) { Write-Warn "Arquivo nao encontrado pela API do PDM: '$($Entry.Name)'." }
+            Invoke-DcaDetail { Write-Warn "Arquivo nao encontrado pela API do PDM: '$($Entry.Name)'." }
             return $null
         }
 
         $variableReader = $pdmFile.GetEnumeratorVariable("")
         if ($null -eq $variableReader) {
-            if ($Details) { Write-Warn "Nao foi possivel abrir as variaveis do cartao de '$($Entry.Name)'." }
+            Invoke-DcaDetail { Write-Warn "Nao foi possivel abrir as variaveis do cartao de '$($Entry.Name)'." }
             return $null
         }
 
@@ -175,21 +175,23 @@ function Get-DcaPdmVariableValue {
                 $value = $readResult.Value
                 $rawText = ([string]$value).Trim()
 
-                if ($Details) {
-                    $configurationDisplay = if ($readResult.Configuration) { [string]$readResult.Configuration } else { "<vazia>" }
-                    $valueTypeName = if ($null -eq $value) { "<null>" } else { $value.GetType().FullName }
-                    @(
-                        "  Diagnostico da variavel '$currentName':"
-                        "    Metodo:        $($readResult.Method)"
-                        "    Configuracao:  $configurationDisplay"
-                        "    Encontrada:    $found"
-                        "    Tipo do valor: $valueTypeName"
-                        "    Valor bruto:   '$([string]$value)'"
-                    ) | ForEach-Object { Write-Host $_ -ForegroundColor DarkGray }
+                if (-not $found) {
+                    Invoke-DcaDetail {
+                        $configurationDisplay = if ($readResult.Configuration) { [string]$readResult.Configuration } else { "<vazia>" }
+                        $valueTypeName = if ($null -eq $value) { "<null>" } else { $value.GetType().FullName }
+                        @(
+                            "  Diagnostico da variavel '$currentName':"
+                            "    Metodo:        $($readResult.Method)"
+                            "    Configuracao:  $configurationDisplay"
+                            "    Encontrada:    $found"
+                            "    Tipo do valor: $valueTypeName"
+                            "    Valor bruto:   '$([string]$value)'"
+                        ) | ForEach-Object { Write-Host $_ -ForegroundColor DarkGray }
+                    }
                 }
 
                 if (-not $found -and -not $rawText) {
-                    if ($Details) {
+                    Invoke-DcaDetail {
                         Write-Host "  Variavel nao encontrada ou desmarcada no cartao: '$currentName'" -ForegroundColor DarkGray
                     }
                     continue
@@ -200,8 +202,12 @@ function Get-DcaPdmVariableValue {
                     $value.ToString("dd/MM/yyyy", [System.Globalization.CultureInfo]::InvariantCulture)
                 } else { $rawText }
 
+                if ($found) {
+                    $displayValue = if ($valueText) { $valueText } else { "<vazia>" }
+                    Invoke-DcaDetail { Write-Host "  Cartao de dados: '$currentName' = '$displayValue'" -ForegroundColor Cyan }
+                }
+
                 if ($valueText) {
-                    if ($Details) { Write-Host "  Cartao de dados: '$currentName' = '$valueText'" -ForegroundColor Cyan }
                     if ($null -ne $script:DcaPdmCardCache) {
                         $script:DcaPdmCardCache[$cacheKey] = $valueText
                     }
@@ -209,7 +215,7 @@ function Get-DcaPdmVariableValue {
                 }
             }
             catch {
-                if ($Details) {
+                Invoke-DcaDetail {
                     Write-Host "  Nao foi possivel ler a variavel '$currentName': $($_.Exception.GetBaseException().Message)" -ForegroundColor DarkGray
                 }
             }
@@ -218,7 +224,7 @@ function Get-DcaPdmVariableValue {
         return $null
     }
     catch {
-        if ($Details) {
+        Invoke-DcaDetail {
             Write-Warn "Falha ao ler o cartao de dados de '$($Entry.Name)': $($_.Exception.GetBaseException().Message)"
         }
         return $null
@@ -242,7 +248,7 @@ function Get-DcaPdmVariableValue {
                     }
                 }
                 catch {
-                    if ($Details) {
+                    Invoke-DcaDetail {
                         Write-Host "  Nao foi possivel fechar o cartao de '$($Entry.Name)': $($_.Exception.GetBaseException().Message)" -ForegroundColor DarkGray
                     }
                 }

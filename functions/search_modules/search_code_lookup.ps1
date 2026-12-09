@@ -174,10 +174,10 @@ function Search-DcaVaultEntriesByCardCode {
         $result = $search.GetNextResult()
       }
 
-      if ($Details) { Write-Host "  Cartao '$variableName' ~ '$likeText': $found arquivo(s)" -ForegroundColor DarkGray }
+      Invoke-DcaDetail { Write-Host "  Cartao '$variableName' ~ '$likeText': $found arquivo(s)" -ForegroundColor DarkGray }
     }
     catch {
-      if ($Details) {
+      Invoke-DcaDetail {
         Write-Warn "Pesquisa pela variavel '$variableName' falhou: $($_.Exception.GetBaseException().Message)"
       }
     }
@@ -306,7 +306,7 @@ function Select-DcaPdfByCode {
       Select-Object -First 1
 
     if ($null -eq $categoryFolder) {
-      if ($Details) { Write-Warn "Pasta nao encontrada: $($category.FolderName)" }
+      Invoke-DcaDetail { Write-Warn "Pasta nao encontrada: $($category.FolderName)" }
       continue
     }
 
@@ -349,7 +349,7 @@ function Select-DcaPdfByCode {
         )
       }
       catch {
-        if ($Details) { Write-Warn "Pesquisa pelo cartao falhou: $($_.Exception.GetBaseException().Message)" }
+        Invoke-DcaDetail { Write-Warn "Pesquisa pelo cartao falhou: $($_.Exception.GetBaseException().Message)" }
       }
 
       # Uniao por caminho; o que veio do cartao fica marcado.
@@ -489,7 +489,7 @@ function Select-DcaPdfByCode {
       if (Test-DcaPathSegment $entryFullName "Folhas NDT") {
         $entryDocumentType = "NDT"
         $entryDisplayName = "GD5_DCA_NDT"
-        if ($Details) { Write-Host "  Folha NDT identificada pelo caminho: $entryFullName" -ForegroundColor DarkGray }
+        Invoke-DcaDetail { Write-Host "  Folha NDT identificada pelo caminho: $entryFullName" -ForegroundColor DarkGray }
       }
 
       $parsedName = ConvertFrom-PdfFileName -BaseName $pdfEntry.BaseName -DocumentType $entryDocumentType
@@ -610,7 +610,7 @@ function Select-DcaPdfByCode {
       Write-SearchResultLine ("       Aviso:   {0}" -f $match.RevisionWarning) -Color Yellow
     }
 
-    if ($Details) {
+    Invoke-DcaDetail {
       Write-SearchResultLine ("       Arquivo: {0}" -f $match.File.Name) -Color DarkGray
       if ($match.DocumentType -ieq "NDT" -and -not [string]::IsNullOrWhiteSpace([string]$match.NdtSheetType)) {
         Write-SearchResultLine ("       Folha:   {0}" -f $match.NdtSheetType) -Color DarkGray
@@ -670,7 +670,7 @@ function Select-DcaPdfByCode {
     $selectedFiles = foreach ($selectedNumber in $selectedNumbers) {
       $selectedFile = $matchingFiles[$selectedNumber - 1]
       Write-Success "Documento selecionado [$selectedNumber]: $($selectedFile.File.Name)"
-      if ($Details) { Write-Info "Local: $($selectedFile.File.FullName)" }
+      Invoke-DcaDetail { Write-Info "Local: $($selectedFile.File.FullName)" }
       $selectedFile
     }
 
