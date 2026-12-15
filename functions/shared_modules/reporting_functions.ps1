@@ -73,7 +73,7 @@ function Invoke-DcaControlledRetry {
 function Test-DcaStartupConfiguration {
   $errors = [System.Collections.Generic.List[string]]::new()
   $environment = ([string]$env:DCA_TC_ENV).Trim()
-  if (-not $Preview) {
+  if (-not ($Preview -or $ExportExcel)) {
     if ($environment -notin @("Teste", "Processo")) {
       $errors.Add("DCA_TC_ENV deve ser Teste ou Processo.")
     }
@@ -102,7 +102,7 @@ function Test-DcaStartupConfiguration {
     $errors.Add("DCA_TEMP_FOLDER esta vazio.")
   }
 
-  if (-not $Preview) {
+  if (-not ($Preview -or $ExportExcel)) {
     $importerPath = ([string]$env:DCA_IMPORTER_PATH).Trim()
     $importerSource = ([string]$env:DCA_IMPORTER_SOURCE).Trim()
     $importerDestination = ([string]$env:DCA_IMPORTER_DESTINATION).Trim()
@@ -173,6 +173,101 @@ function Get-DcaReportOptionalText {
   return ([string]$Row.$Column).Trim()
 }
 
+# Cria uma planilha XLSX simples sem depender do Microsoft Excel ou de modulos externos.
+function Export-DcaApprovalExcel {
+  param(
+    [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FilePath
+  )
+
+  if ($Rows.Count -gt 1048575) {
+    throw "A quantidade de resultados excede o limite de linhas do Excel."
+  }
+
+  Add-Type -AssemblyName System.IO.Compression
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+  $worksheet = [System.Text.StringBuilder]::new()
+  [void]$worksheet.Append(
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+  )
+
+  $excelRows = [System.Collections.Generic.List[object]]::new()
+  $excelRows.Add([PSCustomObject]@{
+      ItemId = "ID"
+      PdmApprover = "Aprovador PDM"
+      PdmApprovalDate = "Data aprovador PDM"
+    })
+  foreach ($row in $Rows) {
+    $excelRows.Add($row)
+  }
+
+  $rowNumber = 0
+  foreach ($row in $excelRows) {
+    $rowNumber++
+    [void]$worksheet.Append(('<row r="{0}">' -f $rowNumber))
+
+    $values = @($row.ItemId, $row.PdmApprover, $row.PdmApprovalDate)
+    $columns = @("A", "B", "C")
+    for ($columnIndex = 0; $columnIndex -lt $values.Count; $columnIndex++) {
+      $cellReference = "{0}{1}" -f $columns[$columnIndex], $rowNumber
+      $cellText = ([string]$values[$columnIndex]) -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', ''
+      $escapedText = [System.Security.SecurityElement]::Escape($cellText)
+      [void]$worksheet.Append(
+        ('<c r="{0}" t="inlineStr"><is><t xml:space="preserve">{1}</t></is></c>' -f
+          $cellReference, $escapedText)
+      )
+    }
+
+    [void]$worksheet.Append("</row>")
+  }
+  [void]$worksheet.Append("</sheetData></worksheet>")
+
+  $parts = [ordered]@{
+    "[Content_Types].xml" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'
+    "_rels/.rels" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'
+    "xl/workbook.xml" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Aprovadores PDM" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    "xl/_rels/workbook.xml.rels" = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+    "xl/worksheets/sheet1.xml" = $worksheet.ToString()
+  }
+
+  $archive = $null
+  try {
+    $archive = [System.IO.Compression.ZipFile]::Open(
+      $FilePath,
+      [System.IO.Compression.ZipArchiveMode]::Create
+    )
+
+    foreach ($partName in $parts.Keys) {
+      $entry = $archive.CreateEntry([string]$partName)
+      $stream = $entry.Open()
+      try {
+        $writer = [System.IO.StreamWriter]::new(
+          $stream,
+          [System.Text.UTF8Encoding]::new($false)
+        )
+        try {
+          $writer.Write([string]$parts[$partName])
+        }
+        finally {
+          $writer.Dispose()
+        }
+      }
+      finally {
+        $stream.Dispose()
+      }
+    }
+  }
+  finally {
+    if ($null -ne $archive) {
+      $archive.Dispose()
+    }
+  }
+
+  return $FilePath
+}
+
 # Prepara os caminhos e inicia o log da execucao.
 function Initialize-DcaExecutionArtifacts {
   param(
@@ -220,6 +315,7 @@ function Initialize-DcaExecutionArtifacts {
     Write-DcaLogLine "Usuario: $env:USERNAME | Maquina: $env:COMPUTERNAME | PowerShell: $($PSVersionTable.PSVersion)"
     Write-DcaLogLine (
       "Parametros: Details(console)=$([bool]$Details) Preview=$([bool]$Preview) " +
+      "ExportExcel=$([bool]$ExportExcel) " +
       "NoVaultApi=$([bool]$NoVaultApi) RecoverExisting=$([bool]$RecoverExisting) " +
       "RetryReport='$RetryReport' SourceCode='$SourceCode'"
     )

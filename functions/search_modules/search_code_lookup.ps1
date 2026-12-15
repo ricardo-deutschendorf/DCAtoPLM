@@ -225,7 +225,8 @@ function Select-DcaPdfByCode {
   param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FolderPath,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Code,
-    [System.Collections.Generic.HashSet[string]]$PreviouslySelectedPaths
+    [System.Collections.Generic.HashSet[string]]$PreviouslySelectedPaths,
+    [switch]$ExportAll
   )
 
   # --- 1. Raiz e codigo de pesquisa ---
@@ -619,6 +620,11 @@ function Select-DcaPdfByCode {
     }
 
     Write-SearchResultLine ""
+  }
+
+  if ($ExportAll) {
+    Write-Success "Todos os $matchCount resultado(s) foram incluidos na exportacao."
+    return $matchingFiles.ToArray()
   }
 
   # --- 7. Selecao ---

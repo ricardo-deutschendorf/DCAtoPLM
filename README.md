@@ -50,6 +50,7 @@ objetos no Teamcenter.
 - Ignorar documentos marcados como Obsoletos no PDM.
 - Fluxo `Preview`, que não altera o Teamcenter.
 - Fluxo `Details`, com informações técnicas adicionais.
+- Exportação Excel de todos os resultados encontrados com `-ExportExcel`.
 - Processamento individual do lote, permitindo continuar após uma falha.
 - Log e relatório CSV por execução.
 - Reprocessamento de falhas por `-RetryReport`.
@@ -89,6 +90,7 @@ DCAtoPLM/
 │   └── teamcenter_modules/
 ├── start_DCAtoPLM.bat
 ├── start_details_DCAtoPLM.bat
+├── start_export_excel_DCAtoPLM.bat
 ├── example.env
 └── README.md
 ```
@@ -103,6 +105,7 @@ DCAtoPLM/
 | `functions/teamcenter_modules/` | Conexão, criação, consulta, Datasets e workflows |
 | `start_DCAtoPLM.bat` | Inicializador recomendado no Windows |
 | `start_details_DCAtoPLM.bat` | Inicializador com `-Details` |
+| `start_export_excel_DCAtoPLM.bat` | Pesquisa todos os resultados e exporta os campos PDM para Excel |
 | `example.env` | Modelo de configuração |
 
 ---
@@ -347,6 +350,23 @@ start_DCAtoPLM.bat
 
 ```text
 start_details_DCAtoPLM.bat
+```
+
+### Exportar aprovadores do PDM para Excel
+
+```text
+start_export_excel_DCAtoPLM.bat
+```
+
+Informe a pesquisa do mesmo modo que no inicializador normal. O modo exporta
+todos os resultados de cada código ou pasta pesquisada, sem pedir seleção de
+itens e sem conectar ao Teamcenter. O arquivo `.xlsx` contém ID, Aprovador PDM
+e Data aprovador PDM e é salvo em `DCA_TEMP_FOLDER\reports`.
+
+Também pode ser iniciado diretamente:
+
+```powershell
+.\import_dcaPdfToTeamcenter.ps1 -ExportExcel -SourceCode "AMS 2248, AMS 2249"
 ```
 
 ### Execução direta

@@ -9,7 +9,8 @@ function Select-DcaPdfsByFolder {
   param(
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$FolderPath,
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$FolderSearch,
-    [switch]$ListFolderItems
+    [switch]$ListFolderItems,
+    [switch]$ExportAll
   )
 
   # 1. Validar raiz
@@ -159,6 +160,18 @@ function Select-DcaPdfsByFolder {
     throw "As pastas encontradas para '$folderPattern' nao possuem documentos importaveis diretamente dentro delas."
   }
   for ($i = 0; $i -lt $folderOptions.Count; $i++) { $folderOptions[$i].Number = $i + 1 }
+
+  if ($ExportAll) {
+    $allDocuments = @(
+      foreach ($option in $folderOptions) {
+        foreach ($document in $option.Documents) {
+          $document
+        }
+      }
+    )
+    Write-Success "Todos os $($allDocuments.Count) item(ns) das pastas encontradas foram incluidos na exportacao."
+    return $allDocuments
+  }
 
   $writeSummary = {
     param($o, $pad, $pdfColor)

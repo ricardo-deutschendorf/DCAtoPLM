@@ -33,6 +33,9 @@ param(
   # Exibe caminhos, propriedades tecnicas e diagnosticos adicionais.
   [switch]$Details,
 
+  # Pesquisa todos os resultados e exporta aprovador e data do PDM para Excel.
+  [switch]$ExportExcel,
+
   # Valida o lote sem criar objetos no Teamcenter.
   [switch]$Preview,
 
@@ -286,6 +289,7 @@ $requiredFunctions =
 
   # Logs e relatorios.
   "Initialize-DcaExecutionArtifacts",
+  "Export-DcaApprovalExcel",
   "Get-DcaExpectedTeamcenterHost",
   "Test-DcaStartupConfiguration",
   "Invoke-DcaControlledRetry",
@@ -405,6 +409,17 @@ if ($missingFunctions.Count -gt 0) {
 # ============================================================
 # FUNCOES AUXILIARES DO FLUXO PRINCIPAL
 # ============================================================
+# Estados do PDM que nao devem subir ao Teamcenter.
+# Ignora maiusculas/minusculas e acentos; aceita masculino/feminino.
+function Test-DcaPdmStateBlocked {
+  param([string]$State)
+
+  $text = ([string]$State).Trim().Normalize([System.Text.NormalizationForm]::FormD)
+  $text = ($text -replace '\p{Mn}', '').ToUpperInvariant()
+
+  return $text -match '^(OBSOLET[OA]|CANCELAD[OA]|CORRIGIR)$'
+}
+
 function Test-DcaAelItem {
   param(
     [string]$ItemCode,
@@ -739,6 +754,10 @@ function Invoke-DcaMain {
     )
   }
 
+  if ($ExportExcel -and ($Preview -or -not [string]::IsNullOrWhiteSpace($RetryReport))) {
+    throw "-ExportExcel nao pode ser combinado com -Preview ou -RetryReport."
+  }
+
   $retryMode =
   -not [string]::IsNullOrWhiteSpace(
     $RetryReport
@@ -904,7 +923,8 @@ function Invoke-DcaMain {
                 Select-DcaPdfsByFolder `
                   -FolderPath $rootPath `
                   -FolderSearch $currentSearchCode `
-                  -ListFolderItems:$folderSearchMode.ListFolderItems
+                  -ListFolderItems:($folderSearchMode.ListFolderItems -and -not $ExportExcel) `
+                  -ExportAll:$ExportExcel
               )
             }
             else {
@@ -914,7 +934,8 @@ function Invoke-DcaMain {
                 Select-DcaPdfByCode `
                   -FolderPath $rootPath `
                   -Code $currentSearchCode `
-                  -PreviouslySelectedPaths $selectedDocumentPaths
+                  -PreviouslySelectedPaths $selectedDocumentPaths `
+                  -ExportAll:$ExportExcel
               )
 
               $selectedPdfs =
@@ -950,6 +971,10 @@ function Invoke-DcaMain {
             }
           }
           catch {
+            if ($ExportExcel) {
+              throw "Falha na pesquisa '$currentSearchCode': $($_.Exception.Message)"
+            }
+
             Write-Warn (
               "Falha na pesquisa '$currentSearchCode': " +
               $_.Exception.Message
@@ -969,6 +994,11 @@ function Invoke-DcaMain {
             ) -ForegroundColor White -BackgroundColor Red
 
             Write-Host ""
+
+            if ($ExportExcel) {
+              $searchResolved = $true
+              continue
+            }
 
             $retrySearchText =
             Read-Host (
@@ -1022,6 +1052,83 @@ function Invoke-DcaMain {
         }
       }
     }
+
+    if ($ExportExcel) {
+      $approvalRows = [System.Collections.Generic.List[object]]::new()
+
+      foreach ($selection in $selectedDocuments) {
+        $selectedPdf = $selection.SelectedPdf
+        $documentType = [string]$selectedPdf.DocumentType
+        $approver = ""
+        $approvalDate = ""
+
+        if ($documentType -notin @("DatasetOnly", "XXDA", "XXRE")) {
+          $approverEnvName = if ($documentType -eq "NDT") {
+            "DCA_PDM_VAR_NDT_APPROVER"
+          }
+          elseif ($documentType -eq "Original") {
+            "DCA_PDM_VAR_ORIGINAL_APPROVER"
+          }
+          else {
+            "DCA_PDM_VAR_PROCESS_APPROVER"
+          }
+
+          $approvalDateEnvName = if ($documentType -eq "NDT") {
+            "DCA_PDM_VAR_NDT_APPROVAL_DATE"
+          }
+          elseif ($documentType -eq "Original") {
+            "DCA_PDM_VAR_ORIGINAL_APPROVAL_DATE"
+          }
+          else {
+            "DCA_PDM_VAR_PROCESS_APPROVAL_DATE"
+          }
+
+          $approverVariableNames = @(
+            Split-DcaVariableNames -ConfiguredValue (
+              [string][Environment]::GetEnvironmentVariable($approverEnvName)
+            )
+          )
+          $approvalDateVariableNames = @(
+            Split-DcaVariableNames -ConfiguredValue (
+              [string][Environment]::GetEnvironmentVariable($approvalDateEnvName)
+            )
+          )
+
+          if ($approverVariableNames.Count -gt 0) {
+            $approver = [string](Get-DcaPdmVariableValue `
+                -Entry $selectedPdf.File `
+                -VariableNames $approverVariableNames)
+          }
+          if ($approvalDateVariableNames.Count -gt 0) {
+            $approvalDate = [string](Get-DcaPdmVariableValue `
+                -Entry $selectedPdf.File `
+                -VariableNames $approvalDateVariableNames)
+          }
+        }
+
+        $approvalRows.Add([PSCustomObject]@{
+            ItemId = ([string]$selectedPdf.SourceCode).Trim()
+            PdmApprover = $approver.Trim()
+            PdmApprovalDate = $approvalDate.Trim()
+          })
+      }
+
+      $reportFolder = Join-Path `
+        -Path ([string]$env:DCA_TEMP_FOLDER).Trim() `
+        -ChildPath "reports"
+      $exportPath = Join-Path `
+        -Path $reportFolder `
+        -ChildPath ("DCAtoPLM_Aprovadores_{0}.xlsx" -f (Get-Date -Format "yyyyMMdd_HHmmss_fff"))
+
+      if ($approvalRows.Count -eq 0) {
+        Write-Warn "Nenhum item foi encontrado; a planilha tera somente os cabecalhos."
+      }
+
+      Export-DcaApprovalExcel -Rows $approvalRows.ToArray() -FilePath $exportPath
+      Write-Success "Planilha criada com $($approvalRows.Count) item(ns): $exportPath"
+      return 0
+    }
+
     # ==========================================================
     # VALIDAR O RESULTADO DA PESQUISA ATUAL
     # ==========================================================
@@ -1213,10 +1320,14 @@ function Invoke-DcaMain {
       }
     }
 
-    # Documentos Obsoletos no PDM nao sobem ao Teamcenter.
-    if (([string]$selectedPdf.PdmState).Trim() -ieq "Obsoleto") {
+    # Obsoleto, Cancelado e Corrigir no PDM nao sobem ao Teamcenter.
+    $pdmStateText = ([string]$selectedPdf.PdmState).Trim()
 
-      $obsoleteSkipped.Add([string]$selectedPdf.File.Name)
+    if (Test-DcaPdmStateBlocked -State $pdmStateText) {
+
+      $obsoleteSkipped.Add(
+        "{0}  [{1}]" -f [string]$selectedPdf.File.Name, $pdmStateText
+      )
 
       continue
     }
@@ -1292,6 +1403,9 @@ function Invoke-DcaMain {
     if ($documentType -eq "NDT") {
       "DCA_PDM_VAR_NDT_APPROVER"
     }
+    elseif ($documentType -eq "Original") {
+      "DCA_PDM_VAR_ORIGINAL_APPROVER"
+    }
     else {
       "DCA_PDM_VAR_PROCESS_APPROVER"
     }
@@ -1299,6 +1413,9 @@ function Invoke-DcaMain {
     $approvalDateEnvName =
     if ($documentType -eq "NDT") {
       "DCA_PDM_VAR_NDT_APPROVAL_DATE"
+    }
+    elseif ($documentType -eq "Original") {
+      "DCA_PDM_VAR_ORIGINAL_APPROVAL_DATE"
     }
     else {
       "DCA_PDM_VAR_PROCESS_APPROVAL_DATE"
@@ -1709,7 +1826,7 @@ function Invoke-DcaMain {
     Write-Host ""
 
     Write-Warn (
-      "Obsoletos no PDM ignorados ($($obsoleteSkipped.Count)); " +
+      "Obsoletos/Cancelados/Corrigir no PDM ignorados ($($obsoleteSkipped.Count)); " +
       "nao serao enviados ao Teamcenter:"
     )
 
@@ -1737,7 +1854,7 @@ function Invoke-DcaMain {
     if ($obsoleteSkipped.Count -gt 0 -or $aelSkipped.Count -gt 0) {
 
       Write-Warn (
-        "Todos os documentos foram ignorados (Obsoletos/AEL). " +
+        "Todos os documentos foram ignorados (Obsoletos/Cancelados/Corrigir/AEL). " +
         "Nada foi enviado ao Teamcenter."
       )
 
