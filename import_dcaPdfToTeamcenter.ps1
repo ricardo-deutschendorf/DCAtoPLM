@@ -43,6 +43,11 @@ param(
   # e importar o PDF sem criar novamente o Item.
   [switch]$RecoverExisting,
 
+  # Atualiza aprovador e data de aprovacao em revisoes existentes
+  # do Teamcenter, utilizando os valores atuais do PDM.
+  # Nao cria Items, nao importa Datasets e nao inicia workflows.
+  [switch]$RecoverData,
+
   # Reprocessa as falhas registradas em um relatorio CSV anterior.
   # O arquivo original permanece inalterado e uma nova execucao
   # gera um novo log e um novo relatorio.
@@ -237,6 +242,7 @@ $functionFiles =
   "functions\teamcenter_modules\teamcenter_dataset.ps1",
   "functions\teamcenter_modules\teamcenter_creation_helpers.ps1",
   "functions\teamcenter_modules\teamcenter_creation.ps1",
+  "functions\teamcenter_modules\teamcenter_recover_data.ps1",
   "functions\teamcenter_modules\teamcenter_workflow.ps1"
 )
 
@@ -354,6 +360,7 @@ $requiredFunctions =
   "Get-TeamcenterDataManagementService",
   "Get-TeamcenterServiceErrors",
   "Get-DcaClientRevisionInfo",
+  "Get-DcaTeamcenterItemCode",
   "Get-DcaTypeConfiguration",
   "Get-DcaIntegerPropertyNames",
   "Get-DcaCreateInputPropertyText",
@@ -367,7 +374,8 @@ $requiredFunctions =
   "Add-DcaNdtDrawingToProcessFolder",
   "Show-DcaNdtImportLocation",
   "New-DcaTeamcenterItem",
-  "Start-TeamcenterWorkflow"
+  "Start-TeamcenterWorkflow",
+  "Set-DcaRecoverApprovalData"
 )
 
 $missingFunctions =
@@ -758,6 +766,26 @@ function Invoke-DcaMain {
     throw "-ExportExcel nao pode ser combinado com -Preview ou -RetryReport."
   }
 
+  # ============================================================
+  # VALIDAR O MODO RECOVER DATA
+  # ============================================================
+  if ($RecoverData) {
+    if (
+      $Preview -or
+      $ExportExcel -or
+      $RecoverExisting -or
+      -not [string]::IsNullOrWhiteSpace($RetryReport)
+    ) {
+      throw (
+        "-RecoverData nao pode ser combinado com " +
+        "-Preview, -ExportExcel, -RecoverExisting ou -RetryReport."
+      )
+    }
+
+    Write-Info "Modo RecoverData ativado."
+    Write-Info "Somente aprovador e data serao atualizados."
+  }
+
   $retryMode =
   -not [string]::IsNullOrWhiteSpace(
     $RetryReport
@@ -825,12 +853,20 @@ function Invoke-DcaMain {
           $searchInput
         )
       ) {
-        $searchInput =
-        Read-Host (
-          "Digite codigos separados por virgula; " +
-          "use \NomeCompleto para importar uma pasta ou " +
-          "\\NomeCompleto para escolher os itens"
-        )
+        if ($RecoverData) {
+          $searchInput =
+          Read-Host (
+            "Digite os codigos dos itens a pesquisar, separados por virgula"
+          )
+        }
+        else {
+          $searchInput =
+          Read-Host (
+            "Digite codigos separados por virgula; " +
+            "use \NomeCompleto para importar uma pasta ou " +
+            "\\NomeCompleto para escolher os itens"
+          )
+        }
       }
 
       if (
@@ -848,12 +884,17 @@ function Invoke-DcaMain {
           -InputText $searchInput
       )
 
-      Write-Host ""
+      if ($RecoverData) {
+        Write-Info "Busca RecoverData: desenhos originais nas pastas ELEB e HAMILTON."
+      }
+      else {
+        Write-Host ""
 
-      Write-Host (
-        "  Codigo(s) informado(s): " +
-        $requestedCodes.Count
-      ) -ForegroundColor Gray
+        Write-Host (
+          "  Codigo(s) informado(s): " +
+          $requestedCodes.Count
+        ) -ForegroundColor Gray
+      }
     }
 
     # ============================================================
@@ -903,11 +944,16 @@ function Invoke-DcaMain {
 
           Write-Host ""
 
-          Write-Host (
-            "Preparando pesquisa " +
-            "[$($searchIndex + 1)/$($requestedCodes.Count)]: " +
-            "$currentSearchCode"
-          ) -ForegroundColor Cyan
+          if ($RecoverData) {
+            Write-Host "Pesquisando o item '$currentSearchCode' nas pastas ELEB e HAMILTON..." -ForegroundColor Cyan
+          }
+          else {
+            Write-Host (
+              "Preparando pesquisa " +
+              "[$($searchIndex + 1)/$($requestedCodes.Count)]: " +
+              "$currentSearchCode"
+            ) -ForegroundColor Cyan
+          }
 
           $selectedPdfs = @()
 
@@ -923,8 +969,9 @@ function Invoke-DcaMain {
                 Select-DcaPdfsByFolder `
                   -FolderPath $rootPath `
                   -FolderSearch $currentSearchCode `
-                  -ListFolderItems:($folderSearchMode.ListFolderItems -and -not $ExportExcel) `
-                  -ExportAll:$ExportExcel
+                  -ListFolderItems:($folderSearchMode.ListFolderItems -and -not $ExportExcel -and -not $RecoverData) `
+                  -ExportAll:$ExportExcel `
+                  -RecoverData:$RecoverData
               )
             }
             else {
@@ -935,7 +982,8 @@ function Invoke-DcaMain {
                   -FolderPath $rootPath `
                   -Code $currentSearchCode `
                   -PreviouslySelectedPaths $selectedDocumentPaths `
-                  -ExportAll:$ExportExcel
+                  -ExportAll:$ExportExcel `
+                  -RecoverData:$RecoverData
               )
 
               $selectedPdfs =
@@ -1000,6 +1048,11 @@ function Invoke-DcaMain {
               continue
             }
 
+            if ($RecoverData) {
+              $searchResolved = $true
+              continue
+            }
+
             $retrySearchText =
             Read-Host (
               "Digite outra pesquisa para este item " +
@@ -1059,6 +1112,7 @@ function Invoke-DcaMain {
       foreach ($selection in $selectedDocuments) {
         $selectedPdf = $selection.SelectedPdf
         $documentType = [string]$selectedPdf.DocumentType
+
         $approver = ""
         $approvalDate = ""
 
@@ -1096,13 +1150,13 @@ function Invoke-DcaMain {
 
           if ($approverVariableNames.Count -gt 0) {
             $approver = [string](Get-DcaPdmVariableValue `
-                -Entry $selectedPdf.File `
-                -VariableNames $approverVariableNames)
+              -Entry $selectedPdf.File `
+              -VariableNames $approverVariableNames)
           }
           if ($approvalDateVariableNames.Count -gt 0) {
             $approvalDate = [string](Get-DcaPdmVariableValue `
-                -Entry $selectedPdf.File `
-                -VariableNames $approvalDateVariableNames)
+              -Entry $selectedPdf.File `
+              -VariableNames $approvalDateVariableNames)
           }
         }
 
@@ -1110,7 +1164,7 @@ function Invoke-DcaMain {
             ItemId = ([string]$selectedPdf.SourceCode).Trim()
             PdmApprover = $approver.Trim()
             PdmApprovalDate = $approvalDate.Trim()
-          })
+        })
       }
 
       $reportFolder = Join-Path `
@@ -1124,7 +1178,14 @@ function Invoke-DcaMain {
         Write-Warn "Nenhum item foi encontrado; a planilha tera somente os cabecalhos."
       }
 
-      Export-DcaApprovalExcel -Rows $approvalRows.ToArray() -FilePath $exportPath
+      $sortedRows = @(
+        $approvalRows | Sort-Object {
+          # Completa os numeros com zeros para 2 vir antes de 10
+          [regex]::Replace($_.ItemId, '\d+', { param($m) $m.Value.PadLeft(20, '0') })
+        }
+      )
+
+      Export-DcaApprovalExcel -Rows $sortedRows -FilePath $exportPath
       Write-Success "Planilha criada com $($approvalRows.Count) item(ns): $exportPath"
       return 0
     }
@@ -1159,6 +1220,11 @@ function Invoke-DcaMain {
       "Nenhum documento foi encontrado ou selecionado para " +
       "a pesquisa informada."
     )
+
+    if ($RecoverData) {
+      Write-Warn "Nenhum desenho original foi encontrado nas pastas ELEB/HAMILTON. Nada foi alterado."
+      return 0
+    }
 
     Write-Host ""
 
@@ -1326,7 +1392,7 @@ function Invoke-DcaMain {
     if (Test-DcaPdmStateBlocked -State $pdmStateText) {
 
       $obsoleteSkipped.Add(
-        "{0}  [{1}]" -f [string]$selectedPdf.File.Name, $pdmStateText
+        ([string]$selectedPdf.File.Name + "  [" + $pdmStateText + "]")
       )
 
       continue
@@ -1570,7 +1636,14 @@ function Invoke-DcaMain {
       )
     ) {
 
-      if ($documentType -eq "NormaExterna") {
+      if ($RecoverData) {
+        Write-Warn (
+          "Revisao nao encontrada no arquivo ou no cartao; " +
+          "RecoverData ignorado para '$itemCodeFromFile'."
+        )
+        continue
+      }
+      elseif ($documentType -eq "NormaExterna") {
 
         Write-Warn (
           "A revisao da Norma Externa nao foi encontrada " +
@@ -1733,7 +1806,10 @@ function Invoke-DcaMain {
       )
     ) {
 
-      if ($selectedPdf.FolderImport) {
+      if ($RecoverData) {
+        $itemNameText = $itemCodeFromFile
+      }
+      elseif ($selectedPdf.FolderImport) {
 
         # Em importacoes por pasta nao ha interacao individual.
         # Se o cartao nao possuir descricao, o codigo evita que todo
@@ -1783,6 +1859,16 @@ function Invoke-DcaMain {
         ItemName = $itemNameText.Trim()
         ClientRevision = $clientRevision
         DocumentType = $documentType
+        TeamcenterDocumentType =
+        if (
+          $documentType -eq "DatasetOnly" -and
+          ([string]$selectedPdf.TypeDisplayName).Trim() -like "XXRE Dimensional*"
+        ) {
+          "Processo"
+        }
+        else {
+          $documentType
+        }
         DisplayType = $selectedPdf.TypeDisplayName
         PdmState = [string]$selectedPdf.PdmState
         Approver = [string]$approver
@@ -1790,7 +1876,10 @@ function Invoke-DcaMain {
         TeamcenterItem = $selectedPdf.TeamcenterItem
         TeamcenterRevision = $selectedPdf.TeamcenterRevision
         RequestedMode =
-        if (
+        if ($RecoverData) {
+          "RecoverData"
+        }
+        elseif (
           $selectedPdf.PSObject.Properties["RetryMode"] -and
           -not [string]::IsNullOrWhiteSpace(
             [string]$selectedPdf.RetryMode
@@ -1850,6 +1939,11 @@ function Invoke-DcaMain {
   }
 
   if ($preparedDocuments.Count -eq 0) {
+
+    if ($RecoverData) {
+      Write-Warn "Nenhum desenho ELEB/HAMILTON com revisao identificada ficou pronto para RecoverData. Nada foi alterado."
+      return 0
+    }
 
     if ($obsoleteSkipped.Count -gt 0 -or $aelSkipped.Count -gt 0) {
 
@@ -1971,6 +2065,126 @@ function Invoke-DcaMain {
   }
 
   # ============================================================
+  # RECOVER DATA - ATUALIZAR DADOS EXISTENTES
+  # ============================================================
+  if ($RecoverData) {
+
+    $null = Connect-Teamcenter
+
+    # ============================================================
+    # CONFIRMACAO DO RECOVER DATA
+    # ============================================================
+
+    Write-Section -Title "Confirmacao RecoverData"
+
+    Write-Host ""
+    Write-Host " Ambiente: $script:TeamcenterEnvironment" -ForegroundColor Cyan
+    Write-Host " Documentos selecionados: $($preparedDocuments.Count)" -ForegroundColor White
+
+    Write-Warn (
+      "O RecoverData atualizara as propriedades " +
+      "gd5AprovadorPDM e gd5AprovadorPDMData " +
+      "nas revisoes existentes do Teamcenter e limpara os campos " +
+      "que estiverem vazios no PDM."
+    )
+
+    if ($script:TeamcenterEnvironment -eq "Processo") {
+
+      Write-Host ""
+      Write-Host (
+        " ATENCAO: TEAMCENTER DE PROCESSO"
+      ) -ForegroundColor White -BackgroundColor Red
+
+      if (Test-DcaApproverFieldsBlocked) {
+        throw (
+          "RecoverData bloqueado: " +
+          "DCA_BLOCK_APPROVER_IN_PROCESS esta ativo. " +
+          "Nenhuma propriedade foi alterada."
+        )
+      }
+    }
+
+    Write-Host ""
+    $confirmation = Read-Host (
+      "Digite RECOVER para confirmar a atualizacao"
+    )
+
+    if ($confirmation.Trim() -cne "RECOVER") {
+
+      Write-Warn "RecoverData cancelado. Nenhuma alteracao realizada."
+      return 0
+    }
+
+    Write-Success "Atualizacao autorizada."
+
+    $updatedCount = 0
+    $failedCount = 0
+    $skippedCount = 0
+
+    foreach ($document in $preparedDocuments) {
+
+      Write-Info "RecoverData: $($document.ItemCode)"
+
+      try {
+        if ($document.DocumentType -in @("DatasetOnly", "XXDA", "XXRE")) {
+          $skippedCount++
+          continue
+        }
+
+        $config = Get-DcaTypeConfiguration `
+          -DocumentType $document.DocumentType `
+          -ClientRevision $document.ClientRevision `
+          -TeamcenterEnvironment $script:TeamcenterEnvironment `
+          -DocumentKey $document.ItemCode
+
+        $itemCode = Get-DcaTeamcenterItemCode `
+          -ItemCode $document.ItemCode `
+          -DocumentType $document.DocumentType
+
+        $lookup = Find-DcaTeamcenterItemRevision `
+          -ItemCode $itemCode `
+          -ExpectedRevision $config.TeamcenterRevisionId `
+          -ExpectedRevisionType $config.RevisionType
+
+        if ($lookup.Status -ne "Sim" -or
+          $null -eq $lookup.Revision) {
+
+          throw "Item ou revisao nao encontrado: $itemCode/$($config.TeamcenterRevisionId)"
+        }
+
+        $updated = Set-DcaRecoverApprovalData `
+          -Revision $lookup.Revision `
+          -ItemCode $itemCode `
+          -Approver $document.Approver `
+          -ApprovalDate $document.ApprovalDate
+
+        if ($updated) {
+          $updatedCount++
+        }
+        else {
+          $skippedCount++
+        }
+      }
+      catch {
+        $failedCount++
+        Write-Failure "$($document.ItemCode): $($_.Exception.Message)"
+      }
+    }
+
+    Write-Section -Title "Resumo RecoverData"
+
+    Write-Host " Atualizados: $updatedCount" -ForegroundColor Green
+    Write-Host " Ignorados: $skippedCount" -ForegroundColor Yellow
+    Write-Host " Falharam: $failedCount" -ForegroundColor Red
+
+    if ($failedCount -gt 0) {
+      return 1
+    }
+
+    return 0
+  }
+
+  # ============================================================
   # 5. CONECTAR E VALIDAR OS DESTINOS EXISTENTES
   # ============================================================
 
@@ -2019,11 +2233,11 @@ function Invoke-DcaMain {
     $expectedTeamcenterRevision =
     [string]$document.ClientRevision
 
-    if ($document.DocumentType -ne "DatasetOnly") {
+    if ($document.TeamcenterDocumentType -ne "DatasetOnly") {
 
       $lookupTypeConfiguration =
       Get-DcaTypeConfiguration `
-        -DocumentType $document.DocumentType `
+        -DocumentType $document.TeamcenterDocumentType `
         -ClientRevision $document.ClientRevision `
         -TeamcenterEnvironment $script:TeamcenterEnvironment `
         -DocumentKey $document.ItemCode
@@ -2066,9 +2280,19 @@ function Invoke-DcaMain {
       -NotePropertyValue $expectedTeamcenterRevision `
       -Force
 
+    $teamcenterItemCode = Get-DcaTeamcenterItemCode `
+      -ItemCode $document.ItemCode `
+      -DocumentType $document.TeamcenterDocumentType
+
+    Add-Member `
+      -InputObject $document `
+      -NotePropertyName "TeamcenterItemCode" `
+      -NotePropertyValue $teamcenterItemCode `
+      -Force
+
     Write-Info (
       "Consultando no Teamcenter: " +
-      "$($document.ItemCode), revisao " +
+      "$teamcenterItemCode, revisao " +
       "$expectedTeamcenterRevision"
     )
 
@@ -2087,7 +2311,7 @@ function Invoke-DcaMain {
 
     $lookupResult =
     Find-DcaTeamcenterItemRevision `
-      -ItemCode $document.ItemCode `
+      -ItemCode $teamcenterItemCode `
       -ExpectedRevision $expectedTeamcenterRevision `
       -ExpectedRevisionType $expectedRevisionType
 
@@ -2139,7 +2363,7 @@ function Invoke-DcaMain {
 
       Write-Success (
         "Item e revisao existentes encontrados: " +
-        "$($document.ItemCode)/" +
+        "$teamcenterItemCode/" +
         "$($document.ExpectedTeamcenterRevision)"
       )
     }
@@ -2167,7 +2391,7 @@ function Invoke-DcaMain {
       "RecoverExisting"
 
       Write-Warn (
-        "O Item '$($document.ItemCode)' existe, mas a revisao " +
+        "O Item '$($document.TeamcenterItemCode)' existe, mas a revisao " +
         "'$($document.ExpectedTeamcenterRevision)' nao foi validada."
       )
 
@@ -2186,7 +2410,7 @@ function Invoke-DcaMain {
     else {
 
       Write-Warn (
-        "Destino nao localizado para '$($document.ItemCode)': " +
+        "Destino nao localizado para '$($document.TeamcenterItemCode)': " +
         $lookupResult.ErrorMessage
       )
     }
@@ -2221,7 +2445,7 @@ function Invoke-DcaMain {
 
       Write-Failure (
         "Destino existente indisponivel: " +
-        "$($unavailableDocument.ItemCode)/" +
+        "$($unavailableDocument.TeamcenterItemCode)/" +
         "$($unavailableDocument.ExpectedTeamcenterRevision)"
       )
     }
@@ -2474,8 +2698,9 @@ function Invoke-DcaMain {
         # O Item e a revisao ja existem. O script utiliza os objetos
         # encontrados anteriormente, evita nova criacao e garante o
         # Dataset na revisao de destino.
-        $createdCode =
-        [string]$document.ItemCode
+        $createdCode = Get-DcaTeamcenterItemCode `
+          -ItemCode $document.ItemCode `
+          -DocumentType $document.TeamcenterDocumentType
 
         $teamcenterItem = Get-DcaBaseObject $document.TeamcenterItem
         $teamcenterRevision = Get-DcaBaseObject $document.TeamcenterRevision

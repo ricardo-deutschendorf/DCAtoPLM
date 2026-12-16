@@ -62,10 +62,10 @@ objetos no Teamcenter.
 | Categoria no vault | Tipo interno | Comportamento |
 | --- | --- | --- |
 | `Desenhos Originais` | `Original` | Cria Item e revisão; importa o PDF |
-| `FP - Ficha de Processo (PDF)` | `Processo` | Cria Item e revisão; importa o PDF |
-| `Folhas NDT` | `NDT` | Associa PDF e `.SLDDRW`; cria Item e revisão NDT |
+| `FP - Ficha de Processo (PDF)` | `Processo` | Cria Item com sufixo `-FP` e revisão; importa o PDF |
+| `Folhas NDT` | `NDT` | Cria Item com sufixo `-NDT`; associa PDF e `.SLDDRW` |
 | `Normas Externas` | `NormaExterna` | Cria Item e revisão; importa o PDF |
-| `FP - XXRE Dimensional` | `DatasetOnly` | Importa PDF em Item e revisão existentes |
+| `FP - XXRE Dimensional` | `DatasetOnly` | Importa PDF na revisão existente do Processo com código `-FP` |
 | `XXDA` | `XXDA` | Cria Item e revisão; importa Word/Excel |
 | `XXRE` | `XXRE` | Cria Item e revisão; importa Word/Excel |
 
@@ -106,6 +106,7 @@ DCAtoPLM/
 | `start_DCAtoPLM.bat` | Inicializador recomendado no Windows |
 | `start_details_DCAtoPLM.bat` | Inicializador com `-Details` |
 | `start_export_excel_DCAtoPLM.bat` | Pesquisa todos os resultados e exporta os campos PDM para Excel |
+| `start_recoverdata.bat` | Pesquisa itens e atualiza aprovador/data nos desenhos originais ELEB e HAMILTON |
 | `example.env` | Modelo de configuração |
 
 ---
@@ -563,7 +564,9 @@ documento é registrado como falha.
 
 ### `DatasetOnly`
 
-Aplicável a `FP - XXRE Dimensional`.
+Aplicável a `FP - XXRE Dimensional`. O PDF é anexado à revisão existente do
+Item de Processo cujo código corresponde ao código do documento acrescido de
+`-FP`.
 
 1. Localizar o Item existente.
 2. Localizar a revisão esperada.

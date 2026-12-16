@@ -10,7 +10,8 @@ function Select-DcaPdfsByFolder {
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$FolderPath,
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$FolderSearch,
     [switch]$ListFolderItems,
-    [switch]$ExportAll
+    [switch]$ExportAll,
+    [switch]$RecoverData
   )
 
   # 1. Validar raiz
@@ -139,6 +140,17 @@ function Select-DcaPdfsByFolder {
     $docs = @()
     if (-not $ListFolderItems) {
       $docs = @(Get-DcaDocumentsFromFolderPath -FolderOption $folder -Vault $vault -SuppressItemDetails)
+      if ($RecoverData) {
+        $docs = @(
+          $docs | Where-Object {
+            ([string]$_.DocumentType).Trim() -ieq "Original" -and
+            (
+              (Test-DcaPathSegment -Path ([string]$_.File.FullName) -Segment "ELEB") -or
+              (Test-DcaPathSegment -Path ([string]$_.File.FullName) -Segment "HAMILTON")
+            )
+          }
+        )
+      }
       if ($docs.Count -eq 0) { continue } # sem PDFs diretamente na pasta
     }
     $approved = @($docs | Where-Object { $_.PdmState -ieq "Aprovado" }).Count
@@ -160,6 +172,18 @@ function Select-DcaPdfsByFolder {
     throw "As pastas encontradas para '$folderPattern' nao possuem documentos importaveis diretamente dentro delas."
   }
   for ($i = 0; $i -lt $folderOptions.Count; $i++) { $folderOptions[$i].Number = $i + 1 }
+
+  if ($RecoverData) {
+    $allDocuments = @(
+      foreach ($option in $folderOptions) {
+        foreach ($document in $option.Documents) {
+          $document
+        }
+      }
+    )
+    Write-Success "Todos os $($allDocuments.Count) desenho(s) original(is) de ELEB/HAMILTON foram selecionados automaticamente."
+    return $allDocuments
+  }
 
   if ($ExportAll) {
     $allDocuments = @(

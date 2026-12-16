@@ -226,7 +226,8 @@ function Select-DcaPdfByCode {
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FolderPath,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Code,
     [System.Collections.Generic.HashSet[string]]$PreviouslySelectedPaths,
-    [switch]$ExportAll
+    [switch]$ExportAll,
+    [switch]$RecoverData
   )
 
   # --- 1. Raiz e codigo de pesquisa ---
@@ -550,6 +551,27 @@ function Select-DcaPdfByCode {
     }
   }
 
+  if ($RecoverData) {
+    $filteredMatchingFiles = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($matchingFile in $matchingFiles) {
+      $documentType = ([string]$matchingFile.DocumentType).Trim()
+      $fullName = ([string]$matchingFile.File.FullName).Trim()
+
+      if (
+        $documentType -ieq "Original" -and
+        (
+          (Test-DcaPathSegment -Path $fullName -Segment "ELEB") -or
+          (Test-DcaPathSegment -Path $fullName -Segment "HAMILTON")
+        )
+      ) {
+        $filteredMatchingFiles.Add($matchingFile)
+      }
+    }
+
+    $matchingFiles = $filteredMatchingFiles
+  }
+
   [int]$matchCount = $matchingFiles.Count
   if ($matchCount -eq 0) { return @() }
   # Numeros (a partir de 1) dos resultados ja escolhidos em pesquisas anteriores.
@@ -559,6 +581,11 @@ function Select-DcaPdfByCode {
       $previousPath = ([string]$matchingFiles[$i].File.FullName).Trim()
       if ($previousPath -and $PreviouslySelectedPaths.Contains($previousPath)) { $null = $previousNumbers.Add($i + 1) }
     }
+  }
+
+  if ($RecoverData) {
+    Write-Success "$matchCount desenho(s) original(is) de ELEB/HAMILTON encontrados; todos serao processados."
+    return $matchingFiles.ToArray()
   }
 
   # --- 6. Exibir os resultados ---

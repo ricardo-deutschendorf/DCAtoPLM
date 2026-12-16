@@ -700,12 +700,6 @@ function Find-DcaTeamcenterItemRevision {
     $getItem = Get-TeamcenterMethod -MethodName "getItem" -ParameterCount 2
     $getRevision = Get-TeamcenterMethod -MethodName "getItemRevisionfromItem" -ParameterCount 1
 
-    if (-not (Test-DcaTeamcenterRevisionType -Revision $revision -ExpectedType $ExpectedRevisionType)) {
-      $item = $null
-      $revision = $null
-      continue
-    }
-
     $companies = @(
       ([string]$env:DCA_TC_DATASET_COMPANY).Trim()
       ([string]$env:DCA_TC_TEST_PROCESS_CLIENT_VALUE).Trim()

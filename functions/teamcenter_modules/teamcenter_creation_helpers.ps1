@@ -12,6 +12,31 @@
 # CreateObjects fica em teamcenter_creation.ps1.
 # ============================================================
 
+function Get-DcaTeamcenterItemCode {
+  param(
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ItemCode,
+    [Parameter(Mandatory)]
+    [ValidateSet("Original", "Processo", "NormaExterna", "NDT", "XXDA", "XXRE", "DatasetOnly")]
+    [string]$DocumentType
+  )
+
+  $code = $ItemCode.Trim().ToUpperInvariant()
+  $suffix = switch ($DocumentType) {
+    "Processo" { "-FP" }
+    "NDT" { "-NDT" }
+    default { "" }
+  }
+
+  if (
+    $suffix -and
+    -not $code.EndsWith($suffix, [System.StringComparison]::OrdinalIgnoreCase)
+  ) {
+    return "$code$suffix"
+  }
+
+  return $code
+}
+
 # Normaliza a revisao do Desenho Original e remove o sufixo interno
 # (A0 a A4) quando o cartao apresentar esse formato.
 function Get-DcaClientRevisionInfo {

@@ -76,6 +76,9 @@ function Get-DcaVault {
                 -OperationName "Login no vault PDM" `
                 -Operation {
                     $vault.Login($user, $plainTextPassword, $vaultNameClean)
+                    if (-not $vault.IsLoggedIn) {
+                        throw "Login no vault '$vaultNameClean' nao confirmou autenticacao."
+                    }
                 } | Out-Null
             $plainTextPassword = $null
         }
@@ -88,6 +91,9 @@ function Get-DcaVault {
                 -OperationName "LoginAuto no vault PDM" `
                 -Operation {
                     $vault.LoginAuto($vaultNameClean, 0)
+                    if (-not $vault.IsLoggedIn) {
+                        throw "LoginAuto no vault '$vaultNameClean' nao confirmou autenticacao."
+                    }
                 } | Out-Null
         }
 

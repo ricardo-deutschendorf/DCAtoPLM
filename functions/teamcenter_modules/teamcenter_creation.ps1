@@ -97,9 +97,9 @@ function New-DcaTeamcenterItem {
   if ($null -eq $createInputType) { throw "Tipo do CreateInput nao identificado." }
 
   # --- 4. Preparar as propriedades da revisao ---
-  # Folhas NDT recebem o sufixo -NDT para nao conflitar com o item de Processo de mesmo codigo base.
-  $candidateCode = $sourceCodeClean
-  if ($DocumentType -eq "NDT" -and $candidateCode -notmatch '(?i)-NDT$') { $candidateCode = "$candidateCode-NDT" }
+  $candidateCode = Get-DcaTeamcenterItemCode `
+    -ItemCode $sourceCodeClean `
+    -DocumentType $DocumentType
 
   # Toda revisao recebe item_revision_id, object_name e object_desc, alem das propriedades
   # do tipo (Original: gd5revcliente; Processo: gd5revcliente e gd5revinterna; Norma: nenhuma).

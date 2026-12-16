@@ -718,14 +718,19 @@ function Add-DcaNdtDrawingToProcessFolder {
 function Find-DcaProcessRevisionByCode {
   param([Parameter(Mandatory)][string]$ItemCode)
 
-  $codeClean = $ItemCode.Trim().ToUpperInvariant()
+  $sourceCodeClean = $ItemCode.Trim().ToUpperInvariant()
+  $cacheKey = $sourceCodeClean -replace '(?i)-FP$', ''
 
   # 0. Processo criado nesta execucao.
   if ($null -ne $script:DcaCreatedProcessRevisions -and
-    $script:DcaCreatedProcessRevisions.ContainsKey($codeClean)) {
-    Invoke-DcaDetail { Write-Host "  Processo '$codeClean' reaproveitado da criacao desta execucao." -ForegroundColor DarkGray }
-    return $script:DcaCreatedProcessRevisions[$codeClean]
+    $script:DcaCreatedProcessRevisions.ContainsKey($cacheKey)) {
+    Invoke-DcaDetail { Write-Host "  Processo '$cacheKey' reaproveitado da criacao desta execucao." -ForegroundColor DarkGray }
+    return $script:DcaCreatedProcessRevisions[$cacheKey]
   }
+
+  $codeClean = Get-DcaTeamcenterItemCode `
+    -ItemCode $sourceCodeClean `
+    -DocumentType "Processo"
 
   $envPrefix = if ($script:TeamcenterEnvironment -eq "Processo") { "DCA_TC_PROCESS_PROCESS" } else { "DCA_TC_TEST_PROCESS" }
 
