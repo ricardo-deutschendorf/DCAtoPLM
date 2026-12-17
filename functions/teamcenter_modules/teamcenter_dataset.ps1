@@ -264,6 +264,39 @@ function Test-DcaTeamcenterDatasetExists {
   }
 }
 
+# Verifica se a revisao ja possui um Dataset de um tipo especifico.
+function Test-DcaTeamcenterDatasetTypeExists {
+  param(
+    [Parameter(Mandatory)][ValidateNotNull()]$Revision,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DatasetType
+  )
+
+  $datasetTypeClean = $DatasetType.Trim()
+  $dataset = @(
+    Show-DcaTeamcenterRevisionDatasets -Revision $Revision |
+      Where-Object { [string]$_.BusinessType -ieq $datasetTypeClean } |
+      Select-Object -First 1
+  )
+
+  if ($dataset.Count -gt 0) {
+    return [PSCustomObject]@{
+      Exists = $true
+      Dataset = $dataset[0].Object
+      DatasetName = [string]$dataset[0].ObjectName
+      Relation = [string]$dataset[0].Relation
+      TypeName = [string]$dataset[0].TypeName
+    }
+  }
+
+  return [PSCustomObject]@{
+    Exists = $false
+    Dataset = $null
+    DatasetName = ""
+    Relation = ""
+    TypeName = ""
+  }
+}
+
 # Valida os dados e chama ImportarPDF (Importar GD) para associar o PDF a revisao.
 function Import-TeamcenterPdf {
   param(
@@ -332,7 +365,7 @@ function Import-TeamcenterPdf {
   $invokeArguments[1] = [string]$datasetRevisionClean
   $invokeArguments[2] = [string]$FilePath
   $invokeArguments[3] = $Revision
-  $invokeArguments[4] = [bool]$true
+  $invokeArguments[4] = [bool]$false
 
   Invoke-DcaDetail {
     Write-Host "  Dados enviados ao ImportarPDF:" -ForegroundColor Cyan
@@ -357,6 +390,289 @@ function Import-TeamcenterPdf {
   }
 
   return $importResultText
+}
+
+# Confirma se o Dataset possui um arquivo ligado à named reference do PDF.
+function Test-DcaTeamcenterDatasetHasPdfReference {
+  param(
+    [Parameter(Mandatory)][ValidateNotNull()]$Dataset
+  )
+
+  $Dataset = Get-DcaTeamcenterBaseObject $Dataset
+  Update-DcaTeamcenterObjectProperties `
+    -ModelObject $Dataset `
+    -PropertyNames @("ref_list", "ref_names")
+
+  $referenceNames = @($Dataset.Ref_names)
+  $referenceFiles = @($Dataset.Ref_list)
+  $referenceCount = [Math]::Min($referenceNames.Count, $referenceFiles.Count)
+
+  for ($index = 0; $index -lt $referenceCount; $index++) {
+    $referenceName = ([string]$referenceNames[$index]).Trim()
+    $referenceFileUid = ([string]$referenceFiles[$index].Uid).Trim()
+    if (
+      $referenceName -ieq "PDF_Reference" -and
+      -not [string]::IsNullOrWhiteSpace($referenceFileUid)
+    ) {
+      return $true
+    }
+  }
+
+  return $false
+}
+
+function Send-DcaPdfToDataset {
+  param($Connection, $Dataset, [string]$FilePath)
+
+  if (-not ("DcaUpload" -as [type])) {
+    $folder = Split-Path $env:DCA_IMPORTER_PATH
+    $refs = @(Get-ChildItem $folder -Filter "TcSoa*.dll" | ForEach-Object { $_.FullName })
+
+    Add-Type -ReferencedAssemblies $refs -TypeDefinition @"
+using Teamcenter.Soa.Client;
+using Teamcenter.Soa.Client.Model;
+using Teamcenter.Services.Loose.Core._2006_03.FileManagement;
+
+public static class DcaUpload {
+  public static object Enviar(Connection connection, ModelObject dataset, string path) {
+    var info = new DatasetFileInfo();
+    info.AllowReplace = true;
+    info.ClientId = "ImportarPrt";
+    info.FileName = path;
+    info.IsText = false;
+    info.NamedReferencedName = "PDF_Reference";
+
+    var input = new GetDatasetWriteTicketsInputData();
+    input.CreateNewVersion = true;
+    input.Dataset = dataset;
+    input.DatasetFileInfos = new DatasetFileInfo[] { info };
+
+    var utility = new FileManagementUtility(connection);
+    return utility.PutFiles(new GetDatasetWriteTicketsInputData[] { input });
+  }
+}
+"@
+  }
+
+  return [DcaUpload]::Enviar($Connection, $Dataset, $FilePath)
+}
+
+# Cria e anexa um segundo Dataset PDF sem passar pela rotina ImportarPDF,
+# que substitui ou rejeita o Dataset PDF já associado à revisão.
+function Import-TeamcenterPdfAsAdditionalDataset {
+  param(
+    [Parameter(Mandatory)][ValidateNotNull()]$Revision,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DatasetName,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DatasetRevision,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FilePath,
+    [AllowNull()]$ExistingDataset
+  )
+
+  $revisionObject = Get-DcaTeamcenterBaseObject $Revision
+  if ($revisionObject.GetType().FullName -notmatch '(?i)(ItemRevision|Revision)$') {
+    throw "A revisao recebida nao e valida para o Dataset adicional."
+  }
+
+  $file = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+  if ($file.Extension -ine ".pdf" -or $file.Length -le 0) {
+    throw "O arquivo do Dataset adicional nao e um PDF valido: '$FilePath'."
+  }
+
+  $datasetId = $DatasetName.Trim()
+  $datasetRevisionClean = $DatasetRevision.Trim().ToUpperInvariant()
+  if ([string]::IsNullOrWhiteSpace($datasetId)) {
+    throw "O ID do Dataset adicional ficou vazio."
+  }
+  if ([string]::IsNullOrWhiteSpace($datasetRevisionClean)) {
+    throw "A revisao do Dataset adicional ficou vazia."
+  }
+
+  Write-Info "Criando um Dataset PDF adicional sem substituir os existentes..."
+
+  $connection = Get-TeamcenterConnection
+
+  $fileManagementServiceType = [System.AppDomain]::CurrentDomain.GetAssemblies() |
+    ForEach-Object {
+    try {
+      $_.GetType("Teamcenter.Services.Strong.Core.FileManagementService", $false, $false)
+    }
+    catch {
+      $null
+    }
+  } |
+    Where-Object { $null -ne $_ } |
+    Select-Object -First 1
+  if ($null -eq $fileManagementServiceType) {
+    throw "O tipo FileManagementService nao foi encontrado."
+  }
+
+  $getFileManagementService = $fileManagementServiceType.GetMethods() |
+    Where-Object {
+    $parameters = $_.GetParameters()
+    $_.Name -ieq "getService" -and
+    $_.IsStatic -and
+    $parameters.Count -eq 1 -and
+    $parameters[0].ParameterType.IsAssignableFrom($connection.GetType())
+  } |
+    Select-Object -First 1
+  if ($null -eq $getFileManagementService) {
+    throw "FileManagementService.getService nao foi encontrado."
+  }
+
+  $fileManagementUtilityType = [System.AppDomain]::CurrentDomain.GetAssemblies() |
+    ForEach-Object {
+    try {
+      $_.GetType("Teamcenter.Soa.Client.FileManagementUtility", $false, $false)
+    }
+    catch {
+      $null
+    }
+  } |
+    Where-Object { $null -ne $_ } |
+    Select-Object -First 1
+  if ($null -eq $fileManagementUtilityType) {
+    throw "O tipo FileManagementUtility nao foi encontrado."
+  }
+
+  $fileManagementUtilityConstructor = $fileManagementUtilityType.GetConstructors() |
+    Where-Object {
+    $parameters = $_.GetParameters()
+    $parameters.Count -eq 1 -and
+    $parameters[0].ParameterType.IsAssignableFrom($connection.GetType())
+  } |
+    Select-Object -First 1
+  if ($null -eq $fileManagementUtilityConstructor) {
+    throw "FileManagementUtility nao possui um construtor compativel com a conexao."
+  }
+
+  $fileManagementUtility = $fileManagementUtilityConstructor.Invoke(@($connection))
+  if ($null -eq $fileManagementUtility) {
+    throw "FileManagementUtility retornou NULL."
+  }
+
+  $fileManagementService = $getFileManagementService.Invoke($null, @($connection))
+  if ($null -eq $fileManagementService) {
+    throw "FileManagementService retornou NULL."
+  }
+
+  $dataManagementServiceType = [System.AppDomain]::CurrentDomain.GetAssemblies() |
+    ForEach-Object {
+    try {
+      $_.GetType("Teamcenter.Services.Strong.Core.DataManagementService", $false, $false)
+    }
+    catch {
+      $null
+    }
+  } |
+    Where-Object { $null -ne $_ } |
+    Select-Object -First 1
+  if ($null -eq $dataManagementServiceType) {
+    throw "O tipo DataManagementService nao foi encontrado."
+  }
+
+  $getDataManagementService = $dataManagementServiceType.GetMethods() |
+    Where-Object {
+    $parameters = $_.GetParameters()
+    $_.Name -ieq "getService" -and
+    $_.IsStatic -and
+    $parameters.Count -eq 1 -and
+    $parameters[0].ParameterType.IsAssignableFrom($connection.GetType())
+  } |
+    Select-Object -First 1
+  if ($null -eq $getDataManagementService) {
+    throw "DataManagementService.getService nao foi encontrado."
+  }
+
+  $dataService = $getDataManagementService.Invoke($null, @($connection))
+  if ($null -eq $dataService) {
+    throw "DataManagementService retornou NULL."
+  }
+
+  if ($null -ne $ExistingDataset) {
+    $dataset = Get-DcaTeamcenterBaseObject $ExistingDataset
+    if (Test-DcaTeamcenterDatasetHasPdfReference -Dataset $dataset) {
+      throw "O Dataset '$datasetId' ja possui PDF_Reference; a referencia existente nao sera substituida."
+    }
+  }
+  else {
+    $createDatasetsMethod = $dataService.GetType().GetMethods() |
+      Where-Object {
+      if ($_.Name -ine "CreateDatasets2" -or $_.GetParameters().Count -ne 1) {
+        return $false
+      }
+      $inputArrayType = $_.GetParameters()[0].ParameterType
+      $inputArrayType.IsArray -and
+      $inputArrayType.GetElementType().Name -ieq "DatasetProperties2"
+    } |
+      Select-Object -First 1
+    if ($null -eq $createDatasetsMethod) {
+      throw "DataManagementService.CreateDatasets2 nao foi encontrado."
+    }
+
+    $datasetInputType = $createDatasetsMethod.GetParameters()[0].ParameterType.GetElementType()
+    $datasetInput = [System.Activator]::CreateInstance($datasetInputType)
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "ClientId" -Value "ImportarPdf"
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "Type" -Value "PDF"
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "Name" -Value $datasetId
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "Description" -Value "PDF Importado"
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "ToolUsed" -Value "PDF_Tool"
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "DatasetId" -Value $datasetId
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "DatasetRev" -Value $datasetRevisionClean
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "Container" -Value $revisionObject
+    Set-DcaObjectMemberValue -InputObject $datasetInput -MemberName "RelationType" -Value "IMAN_specification"
+
+    $datasetInputArray = [System.Array]::CreateInstance($datasetInputType, 1)
+    $datasetInputArray.SetValue($datasetInput, 0)
+
+    try {
+      $createResponse = $createDatasetsMethod.Invoke(
+        $dataService,
+        [object[]]@(,$datasetInputArray)
+      )
+    }
+    catch {
+      $rootException = Get-DcaTeamcenterRootException $_.Exception
+      throw "Falha ao criar o Dataset PDF adicional '$datasetId': $($rootException.Message)"
+    }
+
+    if ($null -eq $createResponse) {
+      throw "CreateDatasets2 retornou NULL para '$datasetId'."
+    }
+
+    $serviceData = $createResponse.ServData
+    if ($null -eq $serviceData) { $serviceData = $createResponse.ServiceData }
+    if ($null -eq $serviceData) { Write-Warn "CreateDatasets2 nao retornou ServiceData." }
+
+    $createErrors = @(if ($null -ne $serviceData) { Get-TeamcenterServiceErrors -ServiceData $serviceData })
+    if ($createErrors.Count -gt 0) {
+      throw "O Teamcenter rejeitou a criacao do Dataset '$datasetId': $($createErrors -join ' | ')"
+    }
+
+    if ($null -eq $createResponse.Output -or $createResponse.Output.Count -ne 1) {
+      throw "CreateDatasets2 nao retornou exatamente um Dataset para '$datasetId'."
+    }
+
+    $dataset = Get-DcaTeamcenterBaseObject $createResponse.Output[0].Dataset
+    if ($null -eq $dataset) {
+      throw "CreateDatasets2 nao retornou o objeto Dataset '$datasetId'."
+    }
+  }
+
+  $datasetUid = ([string]$dataset.Uid).Trim()
+  Write-Info "UID do Dataset: '$datasetUid'"
+  if ([string]::IsNullOrWhiteSpace($datasetUid) -or $datasetUid -eq "AAAAAAAAAAAAAA") {
+    throw "O Dataset '$datasetId' nao foi criado no Teamcenter (UID nulo)."
+  }
+
+  Update-DcaTeamcenterObjectProperties `
+    -ModelObject $dataset `
+    -PropertyNames @("object_name", "ref_names", "ref_list")
+
+  $response = Send-DcaPdfToDataset -Connection $connection -Dataset $dataset -FilePath $file.FullName
+  $putErrors = @(Get-TeamcenterServiceErrors -ServiceData $response)
+  if ($putErrors.Count -gt 0) { throw "Teamcenter rejeitou o PDF: $($putErrors -join ' | ')" }
+
+  return "Sim"
 }
 
 # Importa o SLDDRW como Dataset (tipo, ferramenta e referencia vindos do .env)
@@ -403,13 +719,59 @@ function Import-DcaNdtDrawing {
     if ($null -eq $pdmFile) { throw "O desenho NDT nao foi encontrado no Vault: '$drawingSourcePath'." }
     if ($null -eq $parentFolder) { throw "A pasta do desenho NDT nao foi encontrada no Vault." }
 
+    $folderId = [int]$parentFolder.ID
     $fileVersion = 0
-    $folderId = $parentFolder.ID
+    $edmFile5Type = [System.AppDomain]::CurrentDomain.GetAssemblies() |
+      ForEach-Object { try { $_.GetTypes() } catch { @() } } |
+      Where-Object { $_.IsInterface -and $_.Name -eq "IEdmFile5" } |
+      Select-Object -First 1
 
-    # Versao 0 solicita a versao mais recente e atualiza o cache local.
-    $pdmFile.GetFileCopy(0, [ref]$fileVersion, [ref]$folderId, 0, "")
+    if ($null -eq $edmFile5Type) {
+      throw "A interface IEdmFile5 nao foi encontrada nas bibliotecas carregadas."
+    }
 
-    $drawingPath = [string]$pdmFile.GetLocalPath($parentFolder.ID)
+    $getFileCopy = $edmFile5Type.GetMethods() |
+      Where-Object { $_.Name -eq "GetFileCopy" -and $_.GetParameters().Count -eq 5 } |
+      Select-Object -First 1
+    $getLocalPath = $edmFile5Type.GetMethods() |
+      Where-Object { $_.Name -eq "GetLocalPath" -and $_.GetParameters().Count -eq 1 } |
+      Select-Object -First 1
+    if ($null -eq $getFileCopy) {
+      throw "O metodo GetFileCopy com 5 parametros nao foi encontrado em '$($edmFile5Type.FullName)'."
+    }
+    if ($null -eq $getLocalPath) {
+      throw "O metodo GetLocalPath com 1 parametro nao foi encontrado em '$($edmFile5Type.FullName)'."
+    }
+
+    $unknownPointer = [System.IntPtr]::Zero
+    try {
+      $unknownPointer = [System.Runtime.InteropServices.Marshal]::GetIUnknownForObject($pdmFile)
+      $typedPdmFile = [System.Runtime.InteropServices.Marshal]::GetTypedObjectForIUnknown(
+        $unknownPointer,
+        $edmFile5Type
+      )
+
+      # Versao 0 solicita a mais recente; Invoke despacha pela interface COM tipada.
+      $copyArguments = [object[]]@([int]0, [int]0, [int]$folderId, [int]0, [string]"")
+      $null = $getFileCopy.Invoke($typedPdmFile, $copyArguments)
+      $fileVersion = $copyArguments[1]
+
+      $drawingPath = [string]$getLocalPath.Invoke(
+        $typedPdmFile,
+        [object[]]@([int]$parentFolder.ID)
+      )
+    }
+    catch {
+      throw (
+        "Falha ao obter a versao mais recente do desenho NDT no Vault: " +
+        $_.Exception.GetBaseException().Message
+      )
+    }
+    finally {
+      if ($unknownPointer -ne [System.IntPtr]::Zero) {
+        $null = [System.Runtime.InteropServices.Marshal]::Release($unknownPointer)
+      }
+    }
 
     if ([string]::IsNullOrWhiteSpace($drawingPath) -or -not (Test-Path -LiteralPath $drawingPath -PathType Leaf)) {
       throw "O desenho NDT nao ficou disponivel no cache apos consulta ao Vault: '$drawingPath'."
@@ -914,8 +1276,100 @@ function Copy-DcaWordToTemporaryFolder {
 
   return [string]$temporaryFile.FullName
 }
+# Importa um desenho original TIF como Dataset type "tif" na revisao.
+function Import-DcaOriginalTif {
+  param(
+    [Parameter(Mandatory)]$Revision,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DatasetName,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$DatasetRevision,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FilePath
+  )
 
-# Importa o Word (DOC/DOCX) como Dataset na revisao, usando ImportarOffice.
+  $tifFile = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+  if ($tifFile.Extension -ine ".tif" -or $tifFile.Length -le 0) {
+    throw "O arquivo do Desenho Original nao e um TIF valido: '$FilePath'."
+  }
+
+  $datasetType = "TIF"
+  $toolUsed = ([string]$env:DCA_TC_ORIGINAL_TIF_TOOL).Trim()
+  $reference = ([string]$env:DCA_TC_ORIGINAL_TIF_REFERENCE).Trim()
+  if ([string]::IsNullOrWhiteSpace($toolUsed)) {
+    throw "DCA_TC_ORIGINAL_TIF_TOOL nao esta configurado no .env."
+  }
+  if ([string]::IsNullOrWhiteSpace($reference)) {
+    throw "DCA_TC_ORIGINAL_TIF_REFERENCE nao esta configurado no .env."
+  }
+
+  $functionsType = [System.AppDomain]::CurrentDomain.GetAssemblies() |
+    ForEach-Object {
+      try { $_.GetType("ImportarGD.Controller.Functions", $false, $false) }
+      catch { $null }
+    } |
+    Where-Object { $null -ne $_ } |
+    Select-Object -First 1
+  if ($null -eq $functionsType) {
+    throw "O tipo ImportarGD.Controller.Functions nao foi encontrado."
+  }
+
+  $bindingFlags = [System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Static
+  $importMethod = $null
+  foreach ($method in $functionsType.GetMethods($bindingFlags)) {
+    if ($method.Name -eq "ImportarOffice" -and $method.GetParameters().Count -eq 7) {
+      $importMethod = $method
+      break
+    }
+  }
+  if ($null -eq $importMethod) {
+    throw "A sobrecarga ImportarOffice com 7 parametros nao foi encontrada."
+  }
+
+  $revisionObject = $Revision.PSObject.BaseObject
+  if ($null -eq $revisionObject) { $revisionObject = $Revision }
+
+  Invoke-DcaDetail {
+    Write-Info "Importando o TIF no Teamcenter..."
+    Write-Host "  Dataset Type: '$datasetType'" -ForegroundColor DarkGray
+    Write-Host "  ToolUsed:     '$toolUsed'" -ForegroundColor DarkGray
+    Write-Host "  Reference:    '$reference'" -ForegroundColor DarkGray
+  }
+
+  $invokeArguments = [object[]]::new(7)
+  $invokeArguments[0] = [string]$DatasetName
+  $invokeArguments[1] = [string]$DatasetRevision
+  $invokeArguments[2] = [string]$tifFile.FullName
+  $invokeArguments[3] = $revisionObject
+  $invokeArguments[4] = $datasetType
+  $invokeArguments[5] = $toolUsed
+  $invokeArguments[6] = $reference
+
+  try {
+    $importResult = $importMethod.Invoke($null, $invokeArguments)
+  }
+  catch {
+    $rootException = Get-DcaTeamcenterRootException $_.Exception
+    throw "Falha ao importar o TIF '$DatasetName': $($rootException.Message)"
+  }
+
+  $importResultText = ([string]$importResult).Trim()
+  if ($importResultText -notmatch '(?i)^sim\b') {
+    throw (
+      "O ImportarOffice falhou ao criar o Dataset type 'tif' " +
+      "para '$DatasetName'. Retorno: '$importResultText'."
+    )
+  }
+
+  $tifDatasets = @(
+    Show-DcaTeamcenterRevisionDatasets -Revision $revisionObject |
+      Where-Object { [string]$_.BusinessType -ieq $datasetType }
+  )
+  if ($tifDatasets.Count -eq 0) {
+    throw "O ImportarOffice informou sucesso, mas nao anexou o Dataset type 'tif' a '$DatasetName'."
+  }
+
+  return $importResultText
+}
+
+# Importa Word/Excel como Dataset na revisao, usando ImportarOffice.
 # Tipo, ferramenta e referencia vem do .env, por extensao.
 function Import-DcaWordDocument {
   param(
@@ -925,51 +1379,87 @@ function Import-DcaWordDocument {
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$FilePath
   )
 
-  if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { throw "Arquivo Word nao encontrado em '$FilePath'." }
-  $wordFile = Get-Item -LiteralPath $FilePath -ErrorAction Stop
-  $extension = $wordFile.Extension.ToLowerInvariant()
-  if ($extension -notin @(".doc", ".docx", ".xls", ".xlsx", ".xlsm")) { throw "O arquivo nao e Word nem Excel: '$FilePath'." }
-  if ($wordFile.Length -le 0) { throw "O arquivo Word esta vazio: '$FilePath'." }
+  if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+    throw "Arquivo Word nao encontrado em '$FilePath'."
+  }
 
-  # --- 1. Configuracao do .env (DOC e DOCX podem usar tipos diferentes) ---
-  $envGroup = if ($extension -in @(".xls", ".xlsx", ".xlsm")) { "EXCEL" } else { "WORD" }
-  $officeKind = if ($envGroup -eq "EXCEL") { "Excel" } else { "Word" }
+  $wordFile = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+  $extension = ([string]$wordFile.Extension).ToLowerInvariant()
+  $validExtensions = @(".doc", ".docx", ".xls", ".xlsx", ".xlsm")
+  if ($extension -notin $validExtensions) {
+    throw "O arquivo nao e Word nem Excel: '$FilePath'."
+  }
+  if ($wordFile.Length -le 0) {
+    throw "O arquivo Word esta vazio: '$FilePath'."
+  }
+
+  $isExcel = $extension -in @(".xls", ".xlsx", ".xlsm")
+  $envGroup = if ($isExcel) { "EXCEL" } else { "WORD" }
+  $officeKind = if ($isExcel) { "Excel" } else { "Word" }
   $suffix = $extension.TrimStart(".").ToUpperInvariant()
 
-  $datasetType = ([string][System.Environment]::GetEnvironmentVariable("DCA_TC_${envGroup}_${suffix}_DATASET_TYPE")).Trim()
-  $toolUsed = ([string][System.Environment]::GetEnvironmentVariable("DCA_TC_${envGroup}_${suffix}_TOOL")).Trim()
-  $reference = ([string][System.Environment]::GetEnvironmentVariable("DCA_TC_${envGroup}_${suffix}_REFERENCE")).Trim()
+  $datasetTypeName = "DCA_TC_${envGroup}_${suffix}_DATASET_TYPE"
+  $toolUsedName = "DCA_TC_${envGroup}_${suffix}_TOOL"
+  $referenceName = "DCA_TC_${envGroup}_${suffix}_REFERENCE"
 
-  foreach ($pair in @(
-      @("DCA_TC_${envGroup}_${suffix}_DATASET_TYPE", $datasetType),
-      @("DCA_TC_${envGroup}_${suffix}_TOOL", $toolUsed),
-      @("DCA_TC_${envGroup}_${suffix}_REFERENCE", $reference)
-  )) {
-    if ([string]::IsNullOrWhiteSpace([string]$pair[1])) { throw "$($pair[0]) nao esta configurado no .env." }
+  $datasetType = ([string][System.Environment]::GetEnvironmentVariable($datasetTypeName)).Trim()
+  $toolUsed = ([string][System.Environment]::GetEnvironmentVariable($toolUsedName)).Trim()
+  $reference = ([string][System.Environment]::GetEnvironmentVariable($referenceName)).Trim()
+
+  if ([string]::IsNullOrWhiteSpace($datasetType)) {
+    throw "$datasetTypeName nao esta configurado no .env."
   }
-  # --- 2. ImportarGD.Controller.Functions.ImportarOffice (7 parametros) ---
-  $functionsType = [System.AppDomain]::CurrentDomain.GetAssemblies() |
-    ForEach-Object { try { $_.GetTypes() } catch { @() } } |
-    Where-Object { $_.FullName -eq "ImportarGD.Controller.Functions" } | Select-Object -First 1
-  if ($null -eq $functionsType) { throw "O tipo ImportarGD.Controller.Functions nao foi encontrado." }
+  if ([string]::IsNullOrWhiteSpace($toolUsed)) {
+    throw "$toolUsedName nao esta configurado no .env."
+  }
+  if ([string]::IsNullOrWhiteSpace($reference)) {
+    throw "$referenceName nao esta configurado no .env."
+  }
 
-  $importMethod = $functionsType.GetMethods([System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Static) |
-    Where-Object { $_.Name -eq "ImportarOffice" -and $_.GetParameters().Count -eq 7 } | Select-Object -First 1
-  if ($null -eq $importMethod) { throw "A sobrecarga ImportarOffice com 7 parametros nao foi encontrada." }
+  $functionsType = $null
+  foreach ($assembly in [System.AppDomain]::CurrentDomain.GetAssemblies()) {
+    try {
+      $candidateType = $assembly.GetType("ImportarGD.Controller.Functions", $false)
+      if ($null -ne $candidateType) {
+        $functionsType = $candidateType
+        break
+      }
+    }
+    catch {
+      continue
+    }
+  }
+  if ($null -eq $functionsType) {
+    throw "O tipo ImportarGD.Controller.Functions nao foi encontrado."
+  }
+
+  $bindingFlags = [System.Reflection.BindingFlags]::Public -bor [System.Reflection.BindingFlags]::Static
+  $importMethod = $null
+  foreach ($method in $functionsType.GetMethods($bindingFlags)) {
+    if ($method.Name -eq "ImportarOffice" -and $method.GetParameters().Count -eq 7) {
+      $importMethod = $method
+      break
+    }
+  }
+  if ($null -eq $importMethod) {
+    throw "A sobrecarga ImportarOffice com 7 parametros nao foi encontrada."
+  }
 
   $revisionObject = $Revision.PSObject.BaseObject
-  if ($null -eq $revisionObject) { $revisionObject = $Revision }
+  if ($null -eq $revisionObject) {
+    $revisionObject = $Revision
+  }
 
   Write-Info "Importando o documento $officeKind..."
 
   Invoke-DcaDetail {
-    Write-Host "  Dados enviados ao ImportarOffice ($officeKind):" -ForegroundColor Cyan
-    Write-Host "    Dataset ID:       '$DatasetName'" -ForegroundColor DarkGray
-    Write-Host "    Dataset Revision: '$DatasetRevision'" -ForegroundColor DarkGray
-    Write-Host "    Arquivo:          '$($wordFile.FullName)'" -ForegroundColor DarkGray
-    Write-Host "    Dataset Type:     '$datasetType'" -ForegroundColor DarkGray
-    Write-Host "    ToolUsed:         '$toolUsed'" -ForegroundColor DarkGray
-    Write-Host "    Reference:        '$reference'" -ForegroundColor DarkGray
+    Write-Host ("  Dados enviados ao ImportarOffice ({0}:" -f $officeKind) -ForegroundColor Cyan
+    Write-Host ("    Dataset ID:       '{0}'" -f $DatasetName) -ForegroundColor DarkGray
+    Write-Host ("    Dataset Revision: '{0}'" -f $DatasetRevision) -ForegroundColor DarkGray
+    Write-Host ("    Arquivo:          '{0}'" -f $wordFile.FullName) -ForegroundColor DarkGray
+    Write-Host ("    Dataset Type:     '{0}'" -f $datasetType) -ForegroundColor DarkGray
+    Write-Host ("    ToolUsed:         '{0}'" -f $toolUsed) -ForegroundColor DarkGray
+    Write-Host ("    Reference:        '{0}'" -f $reference) -ForegroundColor DarkGray
   }
 
   $invokeArguments = [object[]]::new(7)
@@ -981,24 +1471,36 @@ function Import-DcaWordDocument {
   $invokeArguments[5] = [string]$toolUsed
   $invokeArguments[6] = [string]$reference
 
-  try { $importResult = $importMethod.Invoke($null, $invokeArguments) }
+  try {
+    $importResult = $importMethod.Invoke($null, $invokeArguments)
+  }
   catch {
-    $root = $_.Exception; while ($null -ne $root.InnerException) { $root = $root.InnerException }
-    throw "Falha no ImportarOffice para '$DatasetName': $($root.Message)"
+    $rootException = Get-DcaTeamcenterRootException $_.Exception
+    throw "Falha no ImportarOffice para '$DatasetName': $($rootException.Message)"
   }
 
   $importResultText = ([string]$importResult).Trim()
-  Invoke-DcaDetail { Write-Host "  Retorno do ImportarOffice: '$importResultText'" }
-  if ($importResultText -notmatch '(?i)^sim\b') {
-    throw "O ImportarOffice falhou ao criar o Dataset '$DatasetName' para '$($wordFile.Name)'. Tipo: '$datasetType'. Ferramenta: '$toolUsed'. Referencia: '$reference'. Retorno: '$importResultText'."
+  Invoke-DcaDetail {
+    Write-Host "  Retorno do ImportarOffice: '$importResultText'"
   }
 
-  # Confirma que um Dataset que nao e PDF foi anexado a revisao.
-  $officeDatasets = @(
-    Show-DcaTeamcenterRevisionDatasets -Revision $revisionObject |
-      Where-Object { [string]$_.BusinessType -notmatch '(?i)^PDF$' -and [string]$_.TypeName -notmatch '(?i)\.PDF$' }
-  )
-  if ($officeDatasets.Count -eq 0) { throw "O ImportarOffice informou sucesso, mas nao anexou um Dataset $officeKind para '$DatasetName'." }
+  if ($importResultText -notmatch '(?i)^sim\b') {
+    throw (
+      "O ImportarOffice falhou ao criar o Dataset '$DatasetName' " +
+      "para '$($wordFile.Name)'. Tipo: '$datasetType'. " +
+      "Ferramenta: '$toolUsed'. Referencia: '$reference'. " +
+      "Retorno: '$importResultText'."
+    )
+  }
+
+  $officeDatasets = @(Show-DcaTeamcenterRevisionDatasets -Revision $revisionObject)
+  $matchingDatasets = @($officeDatasets | Where-Object {
+    ([string]$_.BusinessType -ieq $datasetType) -or
+    ([string]$_.TypeName -ieq $datasetType)
+  })
+  if ($matchingDatasets.Count -eq 0) {
+    throw "O ImportarOffice informou sucesso, mas nao anexou um Dataset $officeKind para '$DatasetName'."
+  }
 
   return $importResultText
 }

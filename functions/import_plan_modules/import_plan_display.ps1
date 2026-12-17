@@ -46,13 +46,11 @@ function Show-DcaImportPlan {
             # Workflow previsto pelo estado do PDM.
             $pdmState = ([string]$document.PdmState).Trim()
             $workflowLabel = $workflowTemplate = $null
-            if ($document.DocumentType -ne "DatasetOnly") {
-                if ($pdmState -in "Aprovado", "Verificado") {
-                    $workflowLabel = "aprovacao";     $workflowTemplate = $approvedTemplate
-                }
-                elseif ($pdmState -ieq "Obsoleto") {
-                    $workflowLabel = "obsolescencia"; $workflowTemplate = $obsoleteTemplate
-                }
+            if ($pdmState -in "Aprovado", "Verificado") {
+                $workflowLabel = "aprovacao";     $workflowTemplate = $approvedTemplate
+            }
+            elseif ($document.DocumentType -ne "DatasetOnly" -and $pdmState -ieq "Obsoleto") {
+                $workflowLabel = "obsolescencia"; $workflowTemplate = $obsoleteTemplate
             }
 
             # Validacao basica e configuracao do tipo.
@@ -187,23 +185,28 @@ function Show-DcaImportPlan {
         $workflowText = "sem workflow"
         $lineColor = "Gray"
 
-        if ($planItem.DocumentType -eq "DatasetOnly") {
-            $workflowText = "somente Dataset"
-        }
-        elseif ($planItem.WorkflowLabel) {
+        if ($planItem.WorkflowLabel) {
             if (-not $planItem.WorkflowTemplate) {
                 $workflowText = "workflow de $($planItem.WorkflowLabel) NAO CONFIGURADO"
                 $lineColor = "Yellow"
                 $missingWorkflowCount++
             }
             elseif ($planItem.WorkflowLabel -eq "aprovacao") {
-                $workflowText = "workflow de aprovacao"
+                $workflowText = if ($planItem.DocumentType -eq "DatasetOnly") {
+                    "Dataset + workflow de aprovacao"
+                }
+                else {
+                    "workflow de aprovacao"
+                }
                 $lineColor = "Green"
             }
             else {
                 $workflowText = "workflow de obsolescencia"
                 $lineColor = "Red"
             }
+        }
+        elseif ($planItem.DocumentType -eq "DatasetOnly") {
+            $workflowText = "somente Dataset"
         }
 
         if ($planItem.ConfigurationError) {

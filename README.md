@@ -44,6 +44,7 @@ objetos no Teamcenter.
 - Criação de Items e revisões no Teamcenter.
 - Recuperação de destinos existentes com `-RecoverExisting`.
 - Importação de PDFs em revisões novas ou existentes.
+- Importação exclusiva de `.TIF` de `Desenhos Originais` como Dataset type `TIF`.
 - Importação de Word/Excel em novos Items.
 - Importação de desenho `.SLDDRW` em Folhas NDT.
 - Solicitação de workflow para documentos Aprovados ou Verificados.
@@ -62,6 +63,7 @@ objetos no Teamcenter.
 | Categoria no vault | Tipo interno | Comportamento |
 | --- | --- | --- |
 | `Desenhos Originais` | `Original` | Cria Item e revisão; importa o PDF |
+| `Desenhos Originais` em modo TIF | `Original` | Reutiliza Item/revisão quando existem; importa somente `.TIF` como Dataset type `TIF` |
 | `FP - Ficha de Processo (PDF)` | `Processo` | Cria Item com sufixo `-FP` e revisão; importa o PDF |
 | `Folhas NDT` | `NDT` | Cria Item com sufixo `-NDT`; associa PDF e `.SLDDRW` |
 | `Normas Externas` | `NormaExterna` | Cria Item e revisão; importa o PDF |
@@ -91,6 +93,7 @@ DCAtoPLM/
 ├── start_DCAtoPLM.bat
 ├── start_details_DCAtoPLM.bat
 ├── start_export_excel_DCAtoPLM.bat
+├── start_original_tif_DCAtoPLM.bat
 ├── example.env
 └── README.md
 ```
@@ -106,6 +109,7 @@ DCAtoPLM/
 | `start_DCAtoPLM.bat` | Inicializador recomendado no Windows |
 | `start_details_DCAtoPLM.bat` | Inicializador com `-Details` |
 | `start_export_excel_DCAtoPLM.bat` | Pesquisa todos os resultados e exporta os campos PDM para Excel |
+| `start_original_tif_DCAtoPLM.bat` | Importa somente `.TIF` de Desenhos Originais como Dataset type `TIF` |
 | `start_recoverdata.bat` | Pesquisa itens e atualiza aprovador/data nos desenhos originais ELEB e HAMILTON |
 | `example.env` | Modelo de configuração |
 
@@ -310,6 +314,10 @@ DCA_TC_NDT_DRAWING_DATASET_TYPE=TIPO_DATASET
 DCA_TC_NDT_DRAWING_TOOL=Ferramenta
 DCA_TC_NDT_DRAWING_REFERENCE=REFERENCIA
 
+# Desenhos Originais TIF (Dataset type fixo: tif).
+DCA_TC_ORIGINAL_TIF_TOOL=TIF_Tool
+DCA_TC_ORIGINAL_TIF_REFERENCE=TIF_Reference
+
 DCA_TC_WORD_DOC_DATASET_TYPE=MSWord
 DCA_TC_WORD_DOC_TOOL=MSWord
 DCA_TC_WORD_DOC_REFERENCE=word
@@ -327,6 +335,10 @@ DCA_TC_EXCEL_XLSM_DATASET_TYPE=MSExcelM
 DCA_TC_EXCEL_XLSM_TOOL=Excel
 DCA_TC_EXCEL_XLSM_REFERENCE=excel
 ```
+
+Para o Dataset type `TIF`, use ToolUsed `TIF_Tool` e named reference
+`TIF_Reference`. O modo TIF interrompe a execução antes de qualquer criação se
+essas configurações estiverem ausentes.
 
 ### Pastas excluídas
 
@@ -369,6 +381,17 @@ Também pode ser iniciado diretamente:
 ```powershell
 .\import_dcaPdfToTeamcenter.ps1 -ExportExcel -SourceCode "AMS 2248, AMS 2249"
 ```
+
+### Importar desenhos originais TIF
+
+```text
+start_original_tif_DCAtoPLM.bat
+```
+
+O modo pesquisa exclusivamente arquivos `.TIF` dentro de `Desenhos Originais`.
+Reutiliza a revisão do Item original quando localizada e cria Item/revisão se o
+Item não existir. Se já houver um Dataset type `TIF` na revisão, ele é mantido e
+a importação é ignorada; nenhum Dataset existente é substituído ou apagado.
 
 ### Execução direta
 
@@ -427,6 +450,7 @@ Preview pesquisa e prepara o plano, mas não:
 | `-Details` | desativado | Exibe caminhos e diagnósticos adicionais |
 | `-Preview` | desativado | Não altera o Teamcenter |
 | `-RecoverExisting` | desativado | Tenta reutilizar Item e revisão existentes |
+| `-OriginalTifOnly` | desativado | Pesquisa somente `.TIF` em Desenhos Originais e importa como Dataset type `TIF`, sem substituir Datasets existentes |
 | `-RetryReport` | vazio | Reprocessa falhas de um CSV anterior |
 
 ---
@@ -572,9 +596,15 @@ Item de Processo cujo código corresponde ao código do documento acrescido de
 2. Localizar a revisão esperada.
 3. Validar o destino.
 4. Importar somente o PDF.
-5. Se o Dataset PDF ainda não tiver status e a revisão já estiver aprovada,
-   solicitar o workflow de aprovação para a revisão `ItemRevision` que contém
-   o Dataset. O workflow não é iniciado diretamente no objeto PDF.
+5. Se o Dataset PDF ainda não tiver status, solicitar o workflow de aprovação
+   para a revisão `ItemRevision` que contém o Dataset quando o estado PDM for
+   `Aprovado` ou `Verificado`. O workflow não é iniciado diretamente no objeto PDF.
+
+O Dataset é nomeado com a revisão e `HSRE DIMENSIONAL` ao final do código do
+documento, evitando colisão com o Dataset normal do Processo. O PDF original
+permanece inalterado; a importação acrescenta um Dataset sem remover os que já
+estão associados à revisão. Se o Dataset HSRE já existir com `PDF_Reference`,
+ele não é importado novamente; se existir incompleto, o PDF é carregado nele.
 
 Não cria Item nem revisão.
 
@@ -584,7 +614,8 @@ Com `-RecoverExisting`, o script tenta localizar um Item e uma revisão existent
 antes de preparar o arquivo.
 
 O fluxo é usado para recuperar uma importação anterior ou reutilizar o destino
-no Teamcenter sem criar novamente o Item.
+no Teamcenter sem criar novamente o Item. Para Processos, o novo Dataset recebe
+a revisão e `HSRE DIMENSIONAL` ao final do nome, preservando o Dataset existente.
 
 ### Workflows
 

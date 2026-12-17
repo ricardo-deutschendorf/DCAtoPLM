@@ -120,7 +120,8 @@ function Search-DcaVaultEntriesByCardCode {
     [Parameter(Mandatory)][ValidateNotNull()]$Vault,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SearchText,
     [Parameter(Mandatory)][string[]]$VariableNames,
-    [switch]$Exact
+    [switch]$Exact,
+    [switch]$OriginalTifOnly
   )
 
   # * e ? viram curingas SQL; sem curinga, a pesquisa e parcial.
@@ -128,6 +129,9 @@ function Search-DcaVaultEntriesByCardCode {
   if (-not $Exact -and $likeText -notmatch '%') { $likeText = "%$likeText%" }
 
   $allowedExtensions = @(".pdf", ".doc", ".docx", ".xls", ".xlsx", ".slddrw")
+  if ($OriginalTifOnly) {
+    $allowedExtensions = @(".tif")
+  }
   $excludedFolders = @(
     ([string][Environment]::GetEnvironmentVariable("DCA_EXCLUDED_FOLDERS")) -split '\|' |
       ForEach-Object { $_.Trim() } |
@@ -155,6 +159,7 @@ function Search-DcaVaultEntriesByCardCode {
 
         $skip = (-not $fullName) -or
         ($allowedExtensions -notcontains $extension.ToLowerInvariant()) -or
+        ($OriginalTifOnly -and -not (Test-DcaPathSegment -Path $fullName -Segment "Desenhos Originais")) -or
         # SLDDRW so interessa dentro de "Folhas NDT".
         ($extension -ieq ".slddrw" -and -not (Test-DcaPathSegment $fullName "Folhas NDT")) -or
         (@($excludedFolders | Where-Object { Test-DcaPathSegment $fullName $_ }).Count -gt 0)
@@ -227,7 +232,8 @@ function Select-DcaPdfByCode {
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Code,
     [System.Collections.Generic.HashSet[string]]$PreviouslySelectedPaths,
     [switch]$ExportAll,
-    [switch]$RecoverData
+    [switch]$RecoverData,
+    [switch]$OriginalTifOnly
   )
 
   # --- 1. Raiz e codigo de pesquisa ---
@@ -299,6 +305,12 @@ function Select-DcaPdfByCode {
       WordOnly = $false
     }
   )
+  if ($OriginalTifOnly) {
+    $categoryDefinitions = @(
+      $categoryDefinitions |
+        Where-Object { $_.DocumentType -eq "Original" }
+    )
+  }
 
   $documentationSubfolders = @(Get-ChildItem -LiteralPath $documentationFolder.FullName -Directory -Force -ErrorAction Stop)
 
@@ -341,13 +353,19 @@ function Select-DcaPdfByCode {
   if ($null -ne $vault) {
     Write-Info "Consultando o vault..."
     try {
-      $nameEntries = @(Search-DcaVaultPdfEntries -Vault $vault -SearchText $searchPattern)
+      $nameEntries = @(
+        Search-DcaVaultPdfEntries `
+          -Vault $vault `
+          -SearchText $searchPattern `
+          -OriginalTifOnly:$OriginalTifOnly
+      )
 
       $cardEntries = @()
       try {
         $cardEntries = @(
           Search-DcaVaultEntriesByCardCode -Vault $vault -SearchText $searchPattern `
-            -VariableNames (Get-DcaCardCodeVariableNames) -Exact:(-not $usesWildcard)
+            -VariableNames (Get-DcaCardCodeVariableNames) -Exact:(-not $usesWildcard) `
+            -OriginalTifOnly:$OriginalTifOnly
         )
       }
       catch {
@@ -444,7 +462,8 @@ function Select-DcaPdfByCode {
       else {
         $pdfEntries = @(
           Get-DcaDiskPdfEntries `
-            -FolderPath $searchFolder.DirectoryPath |
+            -FolderPath $searchFolder.DirectoryPath `
+            -OriginalTifOnly:$OriginalTifOnly |
             Where-Object {
             $fileExtension = [System.IO.Path]::GetExtension(
               [string]$_.FullName

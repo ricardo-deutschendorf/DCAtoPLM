@@ -35,7 +35,8 @@ function Search-DcaVaultPdfEntries {
     [Parameter(Mandatory)][ValidateNotNull()]$Vault,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SearchText,
     [string]$StartFolderPath,
-    [string]$CardVariable
+    [string]$CardVariable,
+    [switch]$OriginalTifOnly
   )
   $text = $SearchText.Trim()
   if (-not $text) { throw "O texto da pesquisa no Vault ficou vazio." }
@@ -80,6 +81,11 @@ function Search-DcaVaultPdfEntries {
 
     $extension = [System.IO.Path]::GetExtension($name)
     $isPdf = $extension -ieq ".pdf"
+    $isOriginalTif = (
+      $OriginalTifOnly -and
+      $extension -ieq ".tif" -and
+      (Test-DcaPathSegment -Path $fullName -Segment "Desenhos Originais")
+    )
     $isDrawing = $extension -ieq ".slddrw"
     $isWord = $extension -in @(".doc", ".docx")
     $isExcel = $extension -in @(".xls", ".xlsx", ".xlsm")
@@ -108,11 +114,15 @@ function Search-DcaVaultPdfEntries {
       -not [string]::IsNullOrWhiteSpace($wordCategory)
     )
 
-    $allowed = (
+    $allowed =
+    if ($OriginalTifOnly) {
+      $isOriginalTif
+    }
+    else {
       $isPdf -or
       ($isDrawing -and $inNdtFolder) -or
       $isAllowedWord
-    )
+    }
 
     if ($isOffice) {
       Invoke-DcaDetail {
@@ -125,17 +135,25 @@ function Search-DcaVaultPdfEntries {
       }
     }
 
-    $allowed = (
+    $allowed =
+    if ($OriginalTifOnly) {
+      $isOriginalTif
+    }
+    else {
       $isPdf -or
       ($isDrawing -and $inNdtFolder) -or
       $isAllowedWord
-    )
+    }
 
     if ($allowed -and $fullName) {
       $documentType = $null
       $typeDisplayName = $null
 
-      if ($isDrawing) {
+      if ($isOriginalTif) {
+        $documentType = "Original"
+        $typeDisplayName = "DCA Desenho Original - TIF"
+      }
+      elseif ($isDrawing) {
         $documentType = "NDT"
         $typeDisplayName = "GD5_DCA_NDT"
       }
@@ -186,7 +204,8 @@ function Get-DcaDiskPdfEntries {
   param(
     [Parameter(Mandatory)]
     [ValidateNotNullOrEmpty()]
-    [string]$FolderPath
+    [string]$FolderPath,
+    [switch]$OriginalTifOnly
   )
 
   $folder = $FolderPath.Trim()
@@ -220,6 +239,11 @@ function Get-DcaDiskPdfEntries {
 
     $extension = ([string]$file.Extension).Trim()
     $isPdf = $extension -ieq ".pdf"
+    $isOriginalTif = (
+      $OriginalTifOnly -and
+      $extension -ieq ".tif" -and
+      (Test-DcaPathSegment -Path $fullName -Segment "Desenhos Originais")
+    )
     $isWord = $extension -in @(".doc", ".docx")
     $isExcel = $extension -in @(".xls", ".xlsx", ".xlsm")
     $isOffice = $isWord -or $isExcel
@@ -239,13 +263,19 @@ function Get-DcaDiskPdfEntries {
       -not [string]::IsNullOrWhiteSpace($wordCategory)
     )
 
-    if (-not $isPdf -and -not $isAllowedWord) {
+    if (
+      ($OriginalTifOnly -and -not $isOriginalTif) -or
+      (-not $OriginalTifOnly -and -not $isPdf -and -not $isAllowedWord)
+    ) {
       continue
     }
 
     $typeDisplayName = $null
 
-    if ($isOffice -and $wordCategory -ieq "XXDA") {
+    if ($isOriginalTif) {
+      $typeDisplayName = "DCA Desenho Original - TIF"
+    }
+    elseif ($isOffice -and $wordCategory -ieq "XXDA") {
       $typeDisplayName = "XXDA - somente Dataset"
     }
     elseif ($isOffice -and $wordCategory -ieq "XXRE") {
@@ -257,7 +287,7 @@ function Get-DcaDiskPdfEntries {
       BaseName = ([string][System.IO.Path]::GetFileNameWithoutExtension($file.Name)).Trim()
       FullName = $fullName
       Extension = $extension
-      DocumentType = if ($isOffice) { "DatasetOnly" } else { $null }
+      DocumentType = if ($isOriginalTif) { "Original" } elseif ($isOffice) { "DatasetOnly" } else { $null }
       TypeDisplayName = $typeDisplayName
       IsNdt = $false
       IsWord = [bool]$isWord
@@ -272,20 +302,31 @@ function Get-DcaDiskPdfEntries {
 function Confirm-DcaLocalPdf {
   # Garante o PDF localmente: se ja existe no disco/cache, retorna o caminho;
   # se veio do Vault e nao esta local, solicita uma copia ao PDM.
-  param([Parameter(Mandatory)][ValidateNotNull()]$Entry)
+  param(
+    [Parameter(Mandatory)][ValidateNotNull()]$Entry,
+    [switch]$OriginalTifOnly
+  )
 
   # --- 1. Validar a entrada ---
   $entryPath = ([string]$Entry.FullName).Trim()
-  if (-not $entryPath) { throw "A entrada do PDF nao possui um caminho completo." }
+  $documentLabel = if ($OriginalTifOnly) { "TIF" } else { "PDF/documento" }
+  if (-not $entryPath) { throw "A entrada do $documentLabel nao possui um caminho completo." }
   $officeExtensions = @(".doc", ".docx", ".xls", ".xlsx", ".xlsm")
-  $allowedExtensions = @(".pdf") + $officeExtensions
+  $allowedExtensions = if ($OriginalTifOnly) { @(".tif") } else { @(".pdf") + $officeExtensions }
   $entryExtension = [System.IO.Path]::GetExtension($entryPath)
 
   if ($entryExtension -notin $allowedExtensions) {
     throw (
       "O arquivo informado nao possui uma extensao permitida. " +
-      "Permitidas: PDF, Word e Excel. Arquivo: '$entryPath'."
+      "Permitidas: $($allowedExtensions -join ', '). Arquivo: '$entryPath'."
     )
+  }
+
+  if (
+    $OriginalTifOnly -and
+    -not (Test-DcaPathSegment -Path $entryPath -Segment "Desenhos Originais")
+  ) {
+    throw "O arquivo TIF nao pertence a categoria Desenhos Originais: '$entryPath'."
   }
 
   $isWordEntry = $entryExtension -in $officeExtensions
@@ -310,14 +351,14 @@ function Confirm-DcaLocalPdf {
   # --- 2. Arquivo ja disponivel ---
   if (Test-Path -LiteralPath $entryPath -PathType Leaf) {
     $localFile = Get-Item -LiteralPath $entryPath -ErrorAction Stop
-    if ($localFile.Length -le 0) { throw "O PDF encontrado no disco esta vazio: '$entryPath'." }
+    if ($localFile.Length -le 0) { throw "O arquivo $documentLabel encontrado no disco esta vazio: '$entryPath'." }
     return $localFile.FullName
   }
 
   # --- 3. So o Vault pode fornecer o arquivo ---
   $vault = $script:DcaVault
   $entryFromVault = $Entry.PSObject.Properties["FromVault"] -and [bool]$Entry.FromVault
-  if (-not $entryFromVault -or $null -eq $vault) { throw "PDF nao encontrado no disco: '$entryPath'." }
+  if (-not $entryFromVault -or $null -eq $vault) { throw "$documentLabel nao encontrado no disco: '$entryPath'." }
 
   # --- 4. Localizar o arquivo no Vault ---
   Write-Info "Baixando o documento do vault..."
@@ -552,7 +593,7 @@ function Confirm-DcaLocalPdf {
   }
   catch {
     throw (
-      "Nao foi possivel obter o caminho local do PDF. Arquivo: '$entryPath'. " +
+      "Nao foi possivel obter o caminho local do $documentLabel. Arquivo: '$entryPath'. " +
       "FolderID: '$($parentFolder.ID)'. Detalhe: $($_.Exception.GetBaseException().Message)"
     )
   }
@@ -597,7 +638,7 @@ function Confirm-DcaLocalPdf {
   }
 
   $localCacheFile = Get-Item -LiteralPath $localCachePath -ErrorAction Stop
-  if ($localCacheFile.Length -le 0) { throw "O PDF disponibilizado no cache do PDM esta vazio: '$localCachePath'." }
+  if ($localCacheFile.Length -le 0) { throw "O $documentLabel disponibilizado no cache do PDM esta vazio: '$localCachePath'." }
 
   # --- 7. Caminho local validado ---
   return $localCacheFile.FullName

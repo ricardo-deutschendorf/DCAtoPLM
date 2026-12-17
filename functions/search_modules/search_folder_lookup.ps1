@@ -11,7 +11,8 @@ function Select-DcaPdfsByFolder {
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$FolderSearch,
     [switch]$ListFolderItems,
     [switch]$ExportAll,
-    [switch]$RecoverData
+    [switch]$RecoverData,
+    [switch]$OriginalTifOnly
   )
 
   # 1. Validar raiz
@@ -48,6 +49,12 @@ function Select-DcaPdfsByFolder {
       DisplayName = "XXRE"
     }
   )
+  if ($OriginalTifOnly) {
+    $categories = @(
+      $categories |
+        Where-Object { $_.DocumentType -eq "Original" }
+    )
+  }
   $processFolder = "FP - Ficha de Processo (PDF)"
 
   # 5. Localizar pastas com nome ou caminho relativo exato (busca recursiva)
@@ -139,7 +146,13 @@ function Select-DcaPdfsByFolder {
   $folderOptions = foreach ($folder in $matchingFolders) {
     $docs = @()
     if (-not $ListFolderItems) {
-      $docs = @(Get-DcaDocumentsFromFolderPath -FolderOption $folder -Vault $vault -SuppressItemDetails)
+      $docs = @(
+        Get-DcaDocumentsFromFolderPath `
+          -FolderOption $folder `
+          -Vault $vault `
+          -SuppressItemDetails `
+          -OriginalTifOnly:$OriginalTifOnly
+      )
       if ($RecoverData) {
         $docs = @(
           $docs | Where-Object {
@@ -211,7 +224,11 @@ function Select-DcaPdfsByFolder {
     $selectedFolder = $folderOptions[0]
 
     if ($ListFolderItems) {
-      return @(Select-DcaDocumentsWithFolderNavigation -RootFolderOption $selectedFolder)
+      return @(
+        Select-DcaDocumentsWithFolderNavigation `
+          -RootFolderOption $selectedFolder `
+          -OriginalTifOnly:$OriginalTifOnly
+      )
     }
 
     Write-AnimatedLine ""
@@ -300,7 +317,20 @@ function Select-DcaPdfsByFolder {
       Write-AnimatedLine ""
       Write-Success "Pasta selecionada [$n]: \$($selectedFolder.RelativePath)"
 
-      $docs = Select-DcaDocumentsFromFolder -FolderOption $selectedFolder -AllowBack
+      $selectedFolderDocuments = @(
+        Get-DcaDocumentsFromFolderPath `
+          -FolderOption $selectedFolder `
+          -Vault $vault `
+          -OriginalTifOnly:$OriginalTifOnly
+      )
+      $selectedFolderWithDocuments = [PSCustomObject]@{
+        RelativePath = $selectedFolder.RelativePath
+        DisplayName = $selectedFolder.DisplayName
+        Documents = $selectedFolderDocuments
+      }
+      $docs = Select-DcaDocumentsFromFolder `
+        -FolderOption $selectedFolderWithDocuments `
+        -AllowBack
       if ($null -eq $docs) { continue } # NULL = voltar para a lista de pastas
       if (@($docs).Count -eq 0) { Write-Warn "Nenhum documento foi selecionado."; continue }
       return @($docs)

@@ -85,3 +85,94 @@ function Copy-PdfToTemporaryFolder {
 
     return [string]$temporaryFile.FullName
 }
+
+function Copy-TifToTemporaryFolder {
+    param(
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$SourceTifPath,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ItemCode
+    )
+
+    $sourcePath = $SourceTifPath.Trim()
+    if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) {
+        throw "Arquivo TIF de origem nao encontrado: '$sourcePath'."
+    }
+
+    $sourceFile = Get-Item -LiteralPath $sourcePath -ErrorAction Stop
+    if ($sourceFile.Extension -ine ".tif") {
+        throw "O arquivo de origem nao possui extensao .TIF: '$sourcePath'."
+    }
+    if ($sourceFile.Length -le 0) {
+        throw "O arquivo TIF de origem esta vazio: '$sourcePath'."
+    }
+
+    $temporaryFolder = ([string]$env:DCA_TEMP_FOLDER).Trim()
+    if ([string]::IsNullOrWhiteSpace($temporaryFolder)) {
+        throw "DCA_TEMP_FOLDER deve ser configurado no arquivo .env."
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:DcaRunTemporaryFolder)) {
+        $temporaryFolder = [string]$script:DcaRunTemporaryFolder
+    }
+    $null = New-Item -Path $temporaryFolder -ItemType Directory -Force -ErrorAction Stop
+
+    $safeItemCode = ($ItemCode.Trim() -replace '[\\/:*?"<>|]', '_').Trim().TrimEnd(".", " ")
+    if ([string]::IsNullOrWhiteSpace($safeItemCode)) {
+        throw "O codigo do Item ficou vazio depois da normalizacao do nome do arquivo."
+    }
+
+    $temporaryFullPath = [System.IO.Path]::GetFullPath(
+        (Join-Path $temporaryFolder "$safeItemCode.tif")
+    )
+    $sourceFullPath = [System.IO.Path]::GetFullPath($sourceFile.FullName)
+    if ($sourceFullPath -ieq $temporaryFullPath) {
+        throw "O TIF de origem ja corresponde ao caminho temporario: '$temporaryFullPath'."
+    }
+
+    Write-Info "Preparando o TIF para importacao..."
+    try {
+        Copy-Item -LiteralPath $sourceFullPath -Destination $temporaryFullPath -Force -ErrorAction Stop
+
+        $temporaryFile = Get-Item -LiteralPath $temporaryFullPath -ErrorAction Stop
+        if ($temporaryFile.Length -ne $sourceFile.Length) {
+            throw (
+                "O tamanho da copia temporaria e diferente do original. " +
+                "Original: $($sourceFile.Length) bytes. Copia: $($temporaryFile.Length) bytes."
+            )
+        }
+
+        $stream = [System.IO.File]::OpenRead($temporaryFullPath)
+        try {
+            $header = [byte[]]::new(4)
+            if ($stream.Read($header, 0, 4) -lt 4) {
+                throw "A copia temporaria e pequena demais para ser um TIF valido."
+            }
+
+            $littleEndianTiff = (
+                $header[0] -eq 0x49 -and
+                $header[1] -eq 0x49 -and
+                $header[3] -eq 0x00 -and
+                $header[2] -in @(0x2a, 0x2b)
+            )
+            $bigEndianTiff = (
+                $header[0] -eq 0x4d -and
+                $header[1] -eq 0x4d -and
+                $header[2] -eq 0x00 -and
+                $header[3] -in @(0x2a, 0x2b)
+            )
+
+            if (-not ($littleEndianTiff -or $bigEndianTiff)) {
+                throw "A copia temporaria nao possui uma assinatura TIFF valida."
+            }
+        }
+        finally {
+            $stream.Dispose()
+        }
+    }
+    catch {
+        Remove-Item -LiteralPath $temporaryFullPath -Force -ErrorAction SilentlyContinue
+        throw
+    }
+
+    Invoke-DcaDetail { Write-Success "TIF copiado e validado na pasta temporaria." }
+
+    return [string]$temporaryFile.FullName
+}

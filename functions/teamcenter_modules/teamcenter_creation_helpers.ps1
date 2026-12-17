@@ -27,6 +27,11 @@ function Get-DcaTeamcenterItemCode {
     default { "" }
   }
 
+  if ($DocumentType -eq "Processo") {
+    $code = $code -replace '\s*-+\s*FP$', ""
+    $code = $code.TrimEnd([char[]]@(" ", "-"))
+  }
+
   if (
     $suffix -and
     -not $code.EndsWith($suffix, [System.StringComparison]::OrdinalIgnoreCase)

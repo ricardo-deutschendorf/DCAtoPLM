@@ -43,6 +43,10 @@ param(
   # e importar o PDF sem criar novamente o Item.
   [switch]$RecoverExisting,
 
+  # Pesquisa somente arquivos .TIF de Desenhos Originais e os importa
+  # como Dataset type "tif", preservando Datasets ja existentes.
+  [switch]$OriginalTifOnly,
+
   # Atualiza aprovador e data de aprovacao em revisoes existentes
   # do Teamcenter, utilizando os valores atuais do PDM.
   # Nao cria Items, nao importa Datasets e nao inicia workflows.
@@ -369,8 +373,13 @@ $requiredFunctions =
   "Set-DcaObjectMemberValue",
   "Show-DcaTeamcenterRevisionDatasets",
   "Test-DcaTeamcenterDatasetExists",
+  "Test-DcaTeamcenterDatasetTypeExists",
+  "Test-DcaTeamcenterDatasetHasPdfReference",
   "Import-TeamcenterPdf",
+  "Import-TeamcenterPdfAsAdditionalDataset",
   "Import-DcaNdtDrawing",
+  "Import-DcaOriginalTif",
+  "Copy-TifToTemporaryFolder",
   "Add-DcaNdtDrawingToProcessFolder",
   "Show-DcaNdtImportLocation",
   "New-DcaTeamcenterItem",
@@ -663,6 +672,7 @@ function Show-DcaNdtLinkResult {
 function Show-DcaDocumentTimes {
   param(
     [string]$Title = "Tempo das principais etapas:",
+    [string]$DocumentFileKind = "PDF",
     $Destination,
     $PdfPreparation,
     $DatasetLookup,
@@ -677,13 +687,14 @@ function Show-DcaDocumentTimes {
   Write-Host ""
   Write-Host "  $Title" -ForegroundColor Cyan
 
-  $times = [ordered]@{
-    "Destino Teamcenter" = $Destination
-    "Preparacao do PDF"  = $PdfPreparation
-    "Busca do Dataset"   = $DatasetLookup
-    "Importacao do PDF"  = $PdfImport
-    "Workflow"           = $Workflow
-  }
+  $preparationLabel = if ($DocumentFileKind -ieq "TIF") { "Preparacao do TIF" } else { "Preparacao do PDF" }
+  $importLabel = if ($DocumentFileKind -ieq "TIF") { "Importacao do TIF" } else { "Importacao do PDF" }
+  $times = [ordered]@{}
+  $times["Destino Teamcenter"] = $Destination
+  $times[$preparationLabel] = $PdfPreparation
+  $times["Busca do Dataset"] = $DatasetLookup
+  $times[$importLabel] = $PdfImport
+  $times["Workflow"] = $Workflow
 
   foreach ($entry in $times.GetEnumerator()) {
     if ($null -ne $entry.Value) {
@@ -692,8 +703,8 @@ function Show-DcaDocumentTimes {
     elseif ($entry.Key -eq "Busca do Dataset" -and -not $DatasetLookupRequired) {
       Write-Host "    Busca do Dataset:       nao necessaria" -ForegroundColor DarkGray
     }
-    elseif ($entry.Key -eq "Importacao do PDF" -and $DatasetAlreadyExists) {
-      Write-Host "    Importacao do PDF:      Dataset ja existente" -ForegroundColor DarkGray
+    elseif ($entry.Key -eq $importLabel -and $DatasetAlreadyExists) {
+      Write-Host "    ${importLabel}: Dataset ja existente" -ForegroundColor DarkGray
     }
     elseif ($entry.Key -eq "Workflow") {
       Write-Host "    Workflow:               nao executado" -ForegroundColor DarkGray
@@ -764,6 +775,25 @@ function Invoke-DcaMain {
 
   if ($ExportExcel -and ($Preview -or -not [string]::IsNullOrWhiteSpace($RetryReport))) {
     throw "-ExportExcel nao pode ser combinado com -Preview ou -RetryReport."
+  }
+
+  if ($OriginalTifOnly) {
+    if (
+      $RecoverData -or
+      $ExportExcel -or
+      -not [string]::IsNullOrWhiteSpace($RetryReport)
+    ) {
+      throw "-OriginalTifOnly nao pode ser combinado com -RecoverData, -ExportExcel ou -RetryReport."
+    }
+
+    if ([string]::IsNullOrWhiteSpace(([string]$env:DCA_TC_ORIGINAL_TIF_TOOL).Trim())) {
+      throw "Configure DCA_TC_ORIGINAL_TIF_TOOL no arquivo .env antes de importar TIF."
+    }
+    if ([string]::IsNullOrWhiteSpace(([string]$env:DCA_TC_ORIGINAL_TIF_REFERENCE).Trim())) {
+      throw "Configure DCA_TC_ORIGINAL_TIF_REFERENCE no arquivo .env antes de importar TIF."
+    }
+
+    Write-Info "Modo TIF de Desenhos Originais ativado (Dataset type: TIF)."
   }
 
   # ============================================================
@@ -971,7 +1001,8 @@ function Invoke-DcaMain {
                   -FolderSearch $currentSearchCode `
                   -ListFolderItems:($folderSearchMode.ListFolderItems -and -not $ExportExcel -and -not $RecoverData) `
                   -ExportAll:$ExportExcel `
-                  -RecoverData:$RecoverData
+                  -RecoverData:$RecoverData `
+                  -OriginalTifOnly:$OriginalTifOnly
               )
             }
             else {
@@ -983,7 +1014,8 @@ function Invoke-DcaMain {
                   -Code $currentSearchCode `
                   -PreviouslySelectedPaths $selectedDocumentPaths `
                   -ExportAll:$ExportExcel `
-                  -RecoverData:$RecoverData
+                  -RecoverData:$RecoverData `
+                  -OriginalTifOnly:$OriginalTifOnly
               )
 
               $selectedPdfs =
@@ -1978,7 +2010,6 @@ function Invoke-DcaMain {
   @(
     $preparedDocuments |
       Where-Object {
-      $_.DocumentType -ne "DatasetOnly" -and
       $_.PdmState -in @("Aprovado", "Verificado")
     }
   ).Count
@@ -2210,7 +2241,8 @@ function Invoke-DcaMain {
     (
       $document.DocumentType -eq "DatasetOnly" -or
       $document.RequestedMode -eq "RecoverExisting" -or
-      $RecoverExisting
+      $RecoverExisting -or
+      $OriginalTifOnly
     )
 
     if (-not $shouldLookupExistingDestination) {
@@ -2235,12 +2267,19 @@ function Invoke-DcaMain {
 
     if ($document.TeamcenterDocumentType -ne "DatasetOnly") {
 
-      $lookupTypeConfiguration =
-      Get-DcaTypeConfiguration `
-        -DocumentType $document.TeamcenterDocumentType `
-        -ClientRevision $document.ClientRevision `
-        -TeamcenterEnvironment $script:TeamcenterEnvironment `
-        -DocumentKey $document.ItemCode
+      try {
+        $lookupTypeConfiguration =
+        Get-DcaTypeConfiguration `
+          -DocumentType $document.TeamcenterDocumentType `
+          -ClientRevision $document.ClientRevision `
+          -TeamcenterEnvironment $script:TeamcenterEnvironment `
+          -DocumentKey $document.ItemCode
+      }
+      catch {
+        Write-Warn "$($document.ItemCode): $($_.Exception.Message)"
+        Add-Member -InputObject $document -NotePropertyName "TeamcenterStatus" -NotePropertyValue "Revisao invalida" -Force
+        continue
+      }
 
       if ($null -ne $lookupTypeConfiguration) {
 
@@ -2434,27 +2473,14 @@ function Invoke-DcaMain {
     }
   )
 
-  if ($unavailableExistingDestinations.Count -gt 0) {
+  foreach ($skipped in $unavailableExistingDestinations) {
+    Write-Warn "IGNORADO: $($skipped.ItemCode) | rev $($skipped.ClientRevision) | $($skipped.TeamcenterStatus)"
+    [void]$preparedDocuments.Remove($skipped)
+  }
 
-    Write-AnimatedLine ""
-
-    foreach (
-      $unavailableDocument in
-      $unavailableExistingDestinations
-    ) {
-
-      Write-Failure (
-        "Destino existente indisponivel: " +
-        "$($unavailableDocument.TeamcenterItemCode)/" +
-        "$($unavailableDocument.ExpectedTeamcenterRevision)"
-      )
-    }
-
-    throw (
-      "A importacao foi interrompida antes da confirmacao porque " +
-      "$($unavailableExistingDestinations.Count) destino(s) " +
-      "existentes nao foram validados no Teamcenter."
-    )
+  if ($preparedDocuments.Count -eq 0) {
+    Write-Warn "Nenhum documento com destino valido."
+    return 0
   }
 
   # ============================================================
@@ -2750,7 +2776,8 @@ function Invoke-DcaMain {
         $prevalidatedSourceOutputs =
         @(
           Confirm-DcaLocalPdf `
-            -Entry $document.SelectedPdf.File
+            -Entry $document.SelectedPdf.File `
+            -OriginalTifOnly:$OriginalTifOnly
         )
 
         [void] (
@@ -2929,13 +2956,18 @@ function Invoke-DcaMain {
       $pdfPreparationStartedAt =
       Get-Date
 
-      $localPdfOutputs = @(Confirm-DcaLocalPdf -Entry $document.SelectedPdf.File)
+      $fileKind = if ($OriginalTifOnly) { "TIF" } else { "PDF" }
+      $localPdfOutputs = @(
+        Confirm-DcaLocalPdf `
+          -Entry $document.SelectedPdf.File `
+          -OriginalTifOnly:$OriginalTifOnly
+      )
       $localPdfPath = Get-DcaValidFilePathFromOutput `
         -Outputs $localPdfOutputs `
         -Operation "Confirm-DcaLocalPdf"
 
       Invoke-DcaDetail {
-        Write-Info "PDF localizado no cache: $localPdfPath"
+        Write-Info "$fileKind localizado no cache: $localPdfPath"
       }
 
       # ==================================================
@@ -2947,7 +2979,14 @@ function Invoke-DcaMain {
       $isWordDocument = $document.DocumentType -in @("XXDA", "XXRE")
 
       $temporaryPdfOutputs =
-      if ($isWordDocument) {
+      if ($OriginalTifOnly) {
+        @(
+          Copy-TifToTemporaryFolder `
+            -SourceTifPath $localPdfPath `
+            -ItemCode $createdCode
+        )
+      }
+      elseif ($isWordDocument) {
         @(
           Copy-DcaWordToTemporaryFolder `
             -SourceWordPath $localPdfPath `
@@ -2968,11 +3007,12 @@ function Invoke-DcaMain {
 
       $temporaryPdfFile = Get-Item -LiteralPath $temporaryPdfPath -ErrorAction Stop
       if ($temporaryPdfFile.Length -le 0) {
-        throw "O PDF temporario de '$createdCode' esta vazio."
+        $fileKind = if ($OriginalTifOnly) { "TIF" } else { "PDF" }
+        throw "O $fileKind temporario de '$createdCode' esta vazio."
       }
 
       Invoke-DcaDetail {
-        Write-Info "PDF temporario: '$temporaryPdfPath' ($($temporaryPdfFile.Length) bytes)"
+        Write-Info "$fileKind temporario: '$temporaryPdfPath' ($($temporaryPdfFile.Length) bytes)"
       }
 
       $pdfPreparationDuration =
@@ -2997,6 +3037,23 @@ function Invoke-DcaMain {
 
       $datasetName =
       $datasetName.Trim()
+
+      $isHsreDimensionalDataset = (
+        $document.DocumentType -eq "DatasetOnly" -and
+        ([string]$document.DisplayType).Trim() -like "XXRE Dimensional*"
+      ) -or (
+        $RecoverExisting -and
+        $document.TeamcenterDocumentType -eq "Processo"
+      )
+
+      if ($isHsreDimensionalDataset) {
+        $datasetName = $datasetName.TrimEnd([char[]]@(" ", "-"))
+        $datasetRevisionLabel = ([string]$document.ClientRevision).Trim().ToUpperInvariant()
+        if ([string]::IsNullOrWhiteSpace($datasetRevisionLabel)) {
+          throw "A revisao do Dataset HSRE Dimensional ficou vazia."
+        }
+        $datasetName = "$datasetName $datasetRevisionLabel HSRE DIMENSIONAL"
+      }
 
       if (
         [string]::IsNullOrWhiteSpace(
@@ -3025,6 +3082,8 @@ function Invoke-DcaMain {
 
       $datasetLookup =
       $null
+      $repairExistingHsreDataset =
+      $false
 
       if ($shouldCheckExistingDataset) {
 
@@ -3036,10 +3095,17 @@ function Invoke-DcaMain {
         )
 
         $datasetLookup =
-        Test-DcaTeamcenterDatasetExists `
-          -Revision $teamcenterRevision `
-          -DatasetName $datasetName `
-          -DatasetRevision $document.ClientRevision
+        if ($OriginalTifOnly) {
+          Test-DcaTeamcenterDatasetTypeExists `
+            -Revision $teamcenterRevision `
+            -DatasetType "TIF"
+        }
+        else {
+          Test-DcaTeamcenterDatasetExists `
+            -Revision $teamcenterRevision `
+            -DatasetName $datasetName `
+            -DatasetRevision $document.ClientRevision
+        }
 
         $datasetLookupDuration =
         (Get-Date) -
@@ -3052,6 +3118,21 @@ function Invoke-DcaMain {
             "'$datasetName'."
           )
         }
+
+        if ($datasetLookup.Exists -and $isHsreDimensionalDataset) {
+          $repairExistingHsreDataset = -not (
+            Test-DcaTeamcenterDatasetHasPdfReference `
+              -Dataset $datasetLookup.Dataset
+          )
+
+          if ($repairExistingHsreDataset) {
+            Write-Warn (
+              "O Dataset HSRE Dimensional existe, mas nao possui " +
+              "PDF_Reference. O arquivo sera carregado nele sem tocar " +
+              "nos outros Datasets."
+            )
+          }
+        }
       }
 
       # ==================================================
@@ -3060,7 +3141,8 @@ function Invoke-DcaMain {
 
       if (
         $null -ne $datasetLookup -and
-        $datasetLookup.Exists
+        $datasetLookup.Exists -and
+        -not $repairExistingHsreDataset
       ) {
 
         $datasetAlreadyExists =
@@ -3073,7 +3155,7 @@ function Invoke-DcaMain {
         $false
 
         Write-Warn (
-          "O Dataset '$datasetName' ja existe na revisao " +
+          "O Dataset '$($datasetLookup.DatasetName)' ja existe na revisao " +
           "'$($document.ClientRevision)'. " +
           "A importacao nao sera repetida."
         )
@@ -3093,7 +3175,8 @@ function Invoke-DcaMain {
       }
       else {
 
-        Write-Info "Importando o PDF no Teamcenter..."
+        $fileKind = if ($OriginalTifOnly) { "TIF" } else { "PDF" }
+        Write-Info "Importando o $fileKind no Teamcenter..."
 
         Invoke-DcaDetail {
           Write-Info "Nome do Dataset: '$datasetName'"
@@ -3101,7 +3184,7 @@ function Invoke-DcaMain {
         }
 
         Invoke-DcaDetail {
-          Write-Info "Caminho enviado ao ImportarPDF: '$temporaryPdfPath'"
+          Write-Info "Caminho enviado ao importador: '$temporaryPdfPath'"
         }
 
         $pdfImportStartedAt =
@@ -3110,7 +3193,14 @@ function Invoke-DcaMain {
         $isWordDocument = $document.DocumentType -in @("XXDA", "XXRE")
 
         $pdfImportResult =
-        if ($isWordDocument) {
+        if ($OriginalTifOnly) {
+          Import-DcaOriginalTif `
+            -Revision $teamcenterRevision `
+            -DatasetName $datasetName `
+            -DatasetRevision $document.ClientRevision `
+            -FilePath $temporaryPdfPath
+        }
+        elseif ($isWordDocument) {
           Import-DcaWordDocument `
             -Revision $teamcenterRevision `
             -DatasetName $datasetName `
@@ -3118,12 +3208,29 @@ function Invoke-DcaMain {
             -FilePath $temporaryPdfPath
         }
         else {
-          Import-TeamcenterPdf `
-            -Revision $teamcenterRevision `
-            -ItemCode $createdCode `
-            -DatasetName $datasetName `
-            -DatasetRevision $document.ClientRevision `
-            -FilePath $temporaryPdfPath
+          if ($isHsreDimensionalDataset) {
+            $existingAdditionalDataset = if ($repairExistingHsreDataset) {
+              $datasetLookup.Dataset
+            }
+            else {
+              $null
+            }
+
+            Import-TeamcenterPdfAsAdditionalDataset `
+              -Revision $teamcenterRevision `
+              -DatasetName $datasetName `
+              -DatasetRevision $document.ClientRevision `
+              -FilePath $temporaryPdfPath `
+              -ExistingDataset $existingAdditionalDataset
+          }
+          else {
+            Import-TeamcenterPdf `
+              -Revision $teamcenterRevision `
+              -ItemCode $createdCode `
+              -DatasetName $datasetName `
+              -DatasetRevision $document.ClientRevision `
+              -FilePath $temporaryPdfPath
+          }
         }
 
         $pdfImportDuration =
@@ -3133,7 +3240,7 @@ function Invoke-DcaMain {
         Invoke-DcaDetail {
 
           Write-Info (
-            "Retorno do ImportarPDF: " +
+            "Retorno da importacao do ${fileKind}: " +
             "'$([string]$pdfImportResult)'"
           )
         }
@@ -3145,7 +3252,12 @@ function Invoke-DcaMain {
         $true
 
         $postImportDatasetLookup =
-        if ($isWordDocument) {
+        if ($OriginalTifOnly) {
+          Test-DcaTeamcenterDatasetTypeExists `
+            -Revision $teamcenterRevision `
+            -DatasetType "TIF"
+        }
+        elseif ($isWordDocument) {
           [PSCustomObject]@{
             Exists = $true
             Relation = "IMAN_specification"
@@ -3162,7 +3274,7 @@ function Invoke-DcaMain {
         if ($null -eq $postImportDatasetLookup) {
 
           throw (
-            "O ImportarPDF retornou sem excecao, mas a verificacao " +
+            "A importacao retornou sem excecao, mas a verificacao " +
             "posterior do Dataset retornou NULL."
           )
         }
@@ -3170,9 +3282,22 @@ function Invoke-DcaMain {
         if (-not $postImportDatasetLookup.Exists) {
 
           throw (
-            "O ImportarPDF retornou '$([string]$pdfImportResult)', " +
+            "A importacao retornou '$([string]$pdfImportResult)', " +
             "mas o Dataset '$datasetName' nao foi localizado na " +
             "revisao depois da importacao."
+          )
+        }
+
+        if (
+          $isHsreDimensionalDataset -and
+          -not (
+            Test-DcaTeamcenterDatasetHasPdfReference `
+              -Dataset $postImportDatasetLookup.Dataset
+          )
+        ) {
+          throw (
+            "A importacao terminou, mas o Dataset HSRE Dimensional " +
+            "'$datasetName' nao possui uma PDF_Reference valida."
           )
         }
 
@@ -3325,9 +3450,7 @@ function Invoke-DcaMain {
 
       $isApprovedState =
       if ($document.DocumentType -eq "DatasetOnly") {
-        # Para o XXRE Dimensional, somente o estado Aprovado
-        # deve solicitar o workflow de aprovacao.
-        $pdmState -ieq "Aprovado"
+        $pdmState -in @("Aprovado", "Verificado")
       }
       else {
         # Mantem a regra atual dos demais documentos.
@@ -3429,6 +3552,7 @@ function Invoke-DcaMain {
       }
       Invoke-DcaDetail {
         Show-DcaDocumentTimes `
+          -DocumentFileKind $(if ($OriginalTifOnly) { "TIF" } else { "PDF" }) `
           -Destination $destinationDuration `
           -PdfPreparation $pdfPreparationDuration `
           -DatasetLookup $datasetLookupDuration `
@@ -3581,6 +3705,7 @@ function Invoke-DcaMain {
       Invoke-DcaDetail {
         Show-DcaDocumentTimes `
           -Title "Tempo ate a falha:" `
+          -DocumentFileKind $(if ($OriginalTifOnly) { "TIF" } else { "PDF" }) `
           -Destination $destinationDuration `
           -PdfPreparation $pdfPreparationDuration `
           -DatasetLookup $datasetLookupDuration `

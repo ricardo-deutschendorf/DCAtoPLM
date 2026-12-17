@@ -16,7 +16,8 @@ function Get-DcaDocumentsFromFolderPath {
     [Parameter(Mandatory)][ValidateNotNull()]$FolderOption,
     $Vault,
     # Oculta diagnosticos individuais durante a leitura.
-    [switch]$SuppressItemDetails
+    [switch]$SuppressItemDetails,
+    [switch]$OriginalTifOnly
   )
 
   # Preserva o Details geral, mas permite silenciar cada documento.
@@ -55,7 +56,10 @@ function Get-DcaDocumentsFromFolderPath {
   $searchTimer = [System.Diagnostics.Stopwatch]::StartNew()
 
   $expectedExtensions =
-  if ($documentType -ieq "NDT") {
+  if ($OriginalTifOnly) {
+    @(".tif")
+  }
+  elseif ($documentType -ieq "NDT") {
     @(".slddrw")
   }
   elseif ($documentType -in @("XXDA", "XXRE")) {
@@ -75,7 +79,11 @@ function Get-DcaDocumentsFromFolderPath {
   if ($null -ne $Vault) {
     try {
       $documentEntries = @(
-        Search-DcaVaultPdfEntries -Vault $Vault -SearchText "*" -StartFolderPath $folderFullName |
+        Search-DcaVaultPdfEntries `
+          -Vault $Vault `
+          -SearchText "*" `
+          -StartFolderPath $folderFullName `
+          -OriginalTifOnly:$OriginalTifOnly |
           Where-Object {
           $path = ([string]$_.FullName).Trim()
           $path -and

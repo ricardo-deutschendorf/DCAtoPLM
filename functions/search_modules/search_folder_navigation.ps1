@@ -11,7 +11,10 @@
 # ============================================================
 
 function Select-DcaDocumentsWithFolderNavigation {
-  param([Parameter(Mandatory)][ValidateNotNull()]$RootFolderOption)
+  param(
+    [Parameter(Mandatory)][ValidateNotNull()]$RootFolderOption,
+    [switch]$OriginalTifOnly
+  )
 
   # --- 1. Inicializar a navegacao ---
   $vault = Get-DcaVault # reutilizado em toda a navegacao; sem API, le do disco
@@ -36,7 +39,13 @@ function Select-DcaDocumentsWithFolderNavigation {
     )
 
     $script:DcaLastFolderTiming = $null
-    $documents = @(Get-DcaDocumentsFromFolderPath -FolderOption $currentFolder -Vault $vault -SuppressItemDetails)
+    $documents = @(
+      Get-DcaDocumentsFromFolderPath `
+        -FolderOption $currentFolder `
+        -Vault $vault `
+        -SuppressItemDetails `
+        -OriginalTifOnly:$OriginalTifOnly
+    )
 
     # --- 3. Apresentar a pasta atual ---
     Write-AnimatedLine ""

@@ -14,7 +14,8 @@
 function Select-DcaDocumentsFromFolder {
     param(
         [Parameter(Mandatory)][ValidateNotNull()]$FolderOption,
-        [switch]$AllowBack
+        [switch]$AllowBack,
+        [switch]$OriginalTifOnly
     )
 
     # --- 1. Ordenar e validar os documentos ---
@@ -74,7 +75,8 @@ function Select-DcaDocumentsFromFolder {
             }
             Write-Host "       Estado:  $state" -ForegroundColor $stateColor
             Invoke-DcaDetail {
-                Write-Host "       PDF:     $($document.File.Name)" -ForegroundColor DarkGray
+                $fileLabel = if ($OriginalTifOnly) { "TIF" } else { "PDF" }
+                Write-Host "       ${fileLabel}:     $($document.File.Name)" -ForegroundColor DarkGray
                 Write-Host "       Local:   $($document.File.FullName)" -ForegroundColor DarkGray
             }
             Write-Host ""
@@ -128,7 +130,8 @@ function Select-DcaDocumentsFromFolder {
         Write-AnimatedLine ""
         foreach ($n in ($selected | Sort-Object)) {
             $selectedDocuments.Add($documents[$n - 1])
-            Write-Success "PDF selecionado [$n]: $($documents[$n - 1].File.Name)"
+            $fileLabel = if ($OriginalTifOnly) { "TIF" } else { "PDF" }
+            Write-Success "$fileLabel selecionado [$n]: $($documents[$n - 1].File.Name)"
         }
         Write-AnimatedLine ""
         Write-Host "  Documentos selecionados: $($selectedDocuments.Count)" -ForegroundColor Cyan
