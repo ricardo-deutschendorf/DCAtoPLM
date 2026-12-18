@@ -220,7 +220,16 @@ function Test-DcaCardCodeValueMatch {
 function Get-DcaWordCodeFromBaseName {
   param([string]$BaseName)
 
-  if (([string]$BaseName).Trim() -match '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)') {
+  $text = ([string]$BaseName).Trim()
+  $hyphenPattern = '^(?<Code>[A-Z0-9]+(?:-[A-Z0-9]+)*)\s*-\s*(?<Number>\d+[A-Z0-9]*)'
+  $spacePattern = '^(?<Code>[A-Z0-9]+(?:-[A-Z0-9]+)*)\s+(?<Number>\d+)'
+
+  $matched = $text -match $hyphenPattern
+  if (-not $matched) {
+    $matched = $text -match $spacePattern
+  }
+
+  if ($matched) {
     return ("{0}-{1}" -f $Matches["Code"], $Matches["Number"]).ToUpperInvariant()
   }
   return $null
@@ -233,7 +242,8 @@ function Select-DcaPdfByCode {
     [System.Collections.Generic.HashSet[string]]$PreviouslySelectedPaths,
     [switch]$ExportAll,
     [switch]$RecoverData,
-    [switch]$OriginalTifOnly
+    [switch]$OriginalTifOnly,
+    [switch]$XXREDimensionalOnly
   )
 
   # --- 1. Raiz e codigo de pesquisa ---
@@ -309,6 +319,12 @@ function Select-DcaPdfByCode {
     $categoryDefinitions = @(
       $categoryDefinitions |
         Where-Object { $_.DocumentType -eq "Original" }
+    )
+  }
+  elseif ($XXREDimensionalOnly) {
+    $categoryDefinitions = @(
+      $categoryDefinitions |
+        Where-Object { $_.FolderName -ieq "FP - XXRE Dimensional" }
     )
   }
 
@@ -522,11 +538,24 @@ function Select-DcaPdfByCode {
         if ($wordCode) { $codeToCompare = $wordCode }
       }
 
-      $isMatch = $cardMatchedPaths.Contains($entryFullName) -or (
-        Test-DcaCodeMatch `
+      $isXxreDimensional = (
+        $searchFolder.DocumentType -eq "DatasetOnly" -and
+        $searchFolder.DisplayName -like "XXRE Dimensional*"
+      )
+
+      $isMatch = $cardMatchedPaths.Contains($entryFullName)
+      if (-not $isMatch -and $isXxreDimensional -and -not $usesWildcard) {
+        $codeBoundaryPattern = '^{0}(?=$|[\s\[\]_.(]|-\s)' -f [regex]::Escape($searchPattern)
+        $isMatch = (
+          $pdfEntry.BaseName -match $codeBoundaryPattern -or
+          $codeToCompare -ieq $searchPattern
+        )
+      }
+      elseif (-not $isMatch) {
+        $isMatch = Test-DcaCodeMatch `
           -BaseName $pdfEntry.BaseName -ParsedCode $codeToCompare `
           -Pattern $searchPattern -UsesWildcard $usesWildcard
-      )
+      }
 
       if (-not $isMatch) { continue }
 

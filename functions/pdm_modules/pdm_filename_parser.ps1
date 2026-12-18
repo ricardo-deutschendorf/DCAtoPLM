@@ -9,6 +9,53 @@
 # valores do cartao de dados do PDM.
 # ============================================================
 
+function Remove-DcaUnclosedDelimiterTail {
+  param([AllowEmptyString()][string]$Text)
+
+  $normalizedText = [string]$Text
+  $openDelimiters = [System.Collections.Generic.List[object]]::new()
+
+  for ($index = 0; $index -lt $normalizedText.Length; $index++) {
+    $character = [string]$normalizedText[$index]
+
+    if ($character -eq '[' -or $character -eq '{') {
+      $openDelimiters.Add([PSCustomObject]@{
+        Character = $character
+        Index = $index
+      })
+      continue
+    }
+
+    if ($character -ne ']' -and $character -ne '}') { continue }
+    if ($openDelimiters.Count -eq 0) { continue }
+
+    $lastDelimiter = $openDelimiters[$openDelimiters.Count - 1]
+    $isMatchingClose = (
+      ($character -eq ']' -and $lastDelimiter.Character -eq '[') -or
+      ($character -eq '}' -and $lastDelimiter.Character -eq '{')
+    )
+
+    if ($isMatchingClose) {
+      $openDelimiters.RemoveAt($openDelimiters.Count - 1)
+    }
+  }
+
+  if ($openDelimiters.Count -eq 0) {
+    return [PSCustomObject]@{
+      Text = $normalizedText
+      WasTruncated = $false
+      OpeningDelimiter = $null
+    }
+  }
+
+  $firstUnclosedDelimiter = $openDelimiters[0]
+  return [PSCustomObject]@{
+    Text = $normalizedText.Substring(0, $firstUnclosedDelimiter.Index)
+    WasTruncated = $true
+    OpeningDelimiter = [string]$firstUnclosedDelimiter.Character
+  }
+}
+
 # Limpa o titulo: remove separadores no inicio e o ponto final. Retorna $null se vazio.
 function Format-DcaNormaTitle {
   param([string]$Title, [char[]]$LeadingChars = @('-', ' '))
@@ -110,7 +157,15 @@ function ConvertFrom-PdfFileName {
     Write-Host ("  DocumentType recebido: '{0}'" -f $DocumentType) -ForegroundColor DarkGray
   }
 
-  $name = $BaseName.Trim()
+  $nameCleanup = Remove-DcaUnclosedDelimiterTail -Text $BaseName
+  if ($nameCleanup.WasTruncated) {
+    Write-Warn (
+      "Nome do arquivo '$BaseName' truncado a partir de " +
+      "'$($nameCleanup.OpeningDelimiter)' sem fechamento."
+    )
+  }
+
+  $name = ([string]$nameCleanup.Text).Trim()
   if (-not $name) { throw "O nome base do PDF ficou vazio." }
 
   $sourceCodeText = $name

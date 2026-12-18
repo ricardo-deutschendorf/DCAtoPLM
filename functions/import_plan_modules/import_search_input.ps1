@@ -2,9 +2,10 @@
 # INTERPRETACAO DA ENTRADA DE PESQUISA
 # ============================================================
 # Interpreta os termos digitados antes da consulta dos documentos.
-#   1. separa varios termos por virgula;
-#   2. identifica pesquisa por codigo ou por pasta;
-#   3. valida o nome completo da pasta (sem curingas nem "..").
+#   1. remove uma cauda com colchete/chave sem fechamento;
+#   2. separa varios termos por virgula;
+#   3. identifica pesquisa por codigo ou por pasta;
+#   4. valida o nome completo da pasta (sem curingas nem "..").
 #
 # Modos reconhecidos:
 #   \NomeCompleto   -> pesquisa a pasta e retorna seus documentos
@@ -16,8 +17,17 @@ function Get-DcaSearchCodeList {
 
     $codes = [System.Collections.Generic.List[string]]::new()
     $knownFolders = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $inputCleanup = Remove-DcaUnclosedDelimiterTail -Text $InputText
+    $searchText = [string]$inputCleanup.Text
 
-    foreach ($part in ($InputText -split ",")) {
+    if ($inputCleanup.WasTruncated) {
+        Write-Warn (
+            "Pesquisa truncada a partir de '$($inputCleanup.OpeningDelimiter)' " +
+            "sem fechamento; o restante do texto foi ignorado."
+        )
+    }
+
+    foreach ($part in ($searchText -split ",")) {
         $term = ([string]$part).Trim()
         if (-not $term) { continue }
 

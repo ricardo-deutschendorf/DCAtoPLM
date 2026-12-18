@@ -16,7 +16,7 @@ function Get-DcaTeamcenterItemCode {
   param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$ItemCode,
     [Parameter(Mandatory)]
-    [ValidateSet("Original", "Processo", "NormaExterna", "NDT", "XXDA", "XXRE", "DatasetOnly")]
+    [ValidateSet("Original", "Processo", "NormaExterna", "NDT", "IT", "XXDA", "XXRE", "DatasetOnly")]
     [string]$DocumentType
   )
 
@@ -88,6 +88,7 @@ function Get-DcaTypeConfiguration {
       "Processo",
       "NormaExterna",
       "NDT",
+      "IT",
       "XXDA",
       "XXRE"
     )][string]$DocumentType,
@@ -122,6 +123,7 @@ function Get-DcaTypeConfiguration {
     Processo = "PROCESS"
     NormaExterna = "STANDARD"
     NDT = "NDT"
+    IT = "IT"
     XXDA = "XXDA"
     XXRE = "XXRE"
   }[$DocumentType]
@@ -253,8 +255,8 @@ function Get-DcaTypeConfiguration {
   if ($DocumentType -eq "NormaExterna") {
     $standardRevision = ([string]$ClientRevision).Trim().ToUpperInvariant()
 
-    # Padrao "NNN" do item_revision_id: revisao numerica completa com zeros a esquerda (14 -> 014).
-    if ($standardRevision -match '^[0-9]{1,3}$') {
+    # Completa revisoes curtas para tres caracteres (14 -> 014; G -> 00G).
+    if ($standardRevision.Length -lt 3) {
       $standardRevision = $standardRevision.PadLeft(3, '0')
     }
 
@@ -284,6 +286,7 @@ function Get-DcaTypeConfiguration {
   # Exemplos aceitos:
   #   REV-005
   #   005
+  #   5 (no Processo, convertido para 005)
   #   A
   #   A-01
   #
@@ -301,9 +304,16 @@ function Get-DcaTypeConfiguration {
       )
     }
 
-    # Revisao no formato "REV-001": sobe apenas o ultimo digito ("1").
+    # Remove o prefixo opcional REV- sem descartar zeros significativos.
     if ($wordRevision -match '^REV-\s*(?<Digits>[0-9]+)$') {
-      $wordRevision = $Matches["Digits"].Substring($Matches["Digits"].Length - 1)
+      $wordRevision = $Matches["Digits"]
+    }
+
+    if (
+      $TeamcenterEnvironment -eq "Processo" -and
+      $wordRevision -match '^[0-9]{1,3}$'
+    ) {
+      $wordRevision = $wordRevision.PadLeft(3, '0')
     }
 
     if ($wordRevision.Length -gt 32) {

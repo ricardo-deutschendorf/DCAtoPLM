@@ -47,6 +47,9 @@ param(
   # como Dataset type "tif", preservando Datasets ja existentes.
   [switch]$OriginalTifOnly,
 
+  # Pesquisa os codigos informados somente em FP - XXRE Dimensional.
+  [switch]$XXREDimensionalOnly,
+
   # Atualiza aprovador e data de aprovacao em revisoes existentes
   # do Teamcenter, utilizando os valores atuais do PDM.
   # Nao cria Items, nao importa Datasets e nao inicia workflows.
@@ -309,6 +312,7 @@ $requiredFunctions =
 
   # PDM e cartao de dados.
   "Get-DcaVault",
+  "Remove-DcaUnclosedDelimiterTail",
   "Get-NormaCodeFromText",
   "ConvertFrom-PdfFileName",
   "Test-DcaCodeMatch",
@@ -777,6 +781,22 @@ function Invoke-DcaMain {
     throw "-ExportExcel nao pode ser combinado com -Preview ou -RetryReport."
   }
 
+  if (
+    $XXREDimensionalOnly -and
+    (
+      $OriginalTifOnly -or
+      $RecoverData -or
+      $ExportExcel -or
+      -not [string]::IsNullOrWhiteSpace($RetryReport)
+    )
+  ) {
+    throw "-XXREDimensionalOnly nao pode ser combinado com -OriginalTifOnly, -RecoverData, -ExportExcel ou -RetryReport."
+  }
+
+  if ($XXREDimensionalOnly) {
+    Write-Info "Modo de pesquisa por codigo restrito a FP - XXRE Dimensional."
+  }
+
   if ($OriginalTifOnly) {
     if (
       $RecoverData -or
@@ -836,9 +856,15 @@ function Invoke-DcaMain {
     # 1. RECEBER E VALIDAR A PESQUISA
     # ============================================================
     if (-not $retryMode) {
+      $searchTitle = if ($XXREDimensionalOnly) {
+        "Informe os codigos XXRE Dimensional"
+      }
+      else {
+        "Informe o que deseja pesquisar"
+      }
 
       Write-Section `
-        -Title "Informe o que deseja pesquisar" `
+        -Title $searchTitle `
         -NoLeadingBlank
     }
     else {
@@ -890,12 +916,16 @@ function Invoke-DcaMain {
           )
         }
         else {
-          $searchInput =
-          Read-Host (
+          $searchPrompt = if ($XXREDimensionalOnly) {
+            "Digite os codigos XXRE Dimensional separados por virgula"
+          }
+          else {
             "Digite codigos separados por virgula; " +
             "use \NomeCompleto para importar uma pasta ou " +
             "\\NomeCompleto para escolher os itens"
-          )
+          }
+
+          $searchInput = Read-Host $searchPrompt
         }
       }
 
@@ -992,6 +1022,10 @@ function Invoke-DcaMain {
             Get-DcaFolderSearchMode `
               -SearchText $currentSearchCode
 
+            if ($XXREDimensionalOnly -and $folderSearchMode.IsFolderSearch) {
+              throw "Informe codigos; o modo XXRE Dimensional nao aceita pesquisa por pasta."
+            }
+
             if ($folderSearchMode.IsFolderSearch) {
 
               $selectedPdfs =
@@ -1015,7 +1049,8 @@ function Invoke-DcaMain {
                   -PreviouslySelectedPaths $selectedDocumentPaths `
                   -ExportAll:$ExportExcel `
                   -RecoverData:$RecoverData `
-                  -OriginalTifOnly:$OriginalTifOnly
+                  -OriginalTifOnly:$OriginalTifOnly `
+                  -XXREDimensionalOnly:$XXREDimensionalOnly
               )
 
               $selectedPdfs =
@@ -1360,20 +1395,39 @@ function Invoke-DcaMain {
       $wordBaseName =
       ([string]$selectedPdf.File.BaseName).Trim()
 
+      $wordNameForParsing =
+      $wordBaseName -replace '^(?:Cópia de\s+)+', ''
+
       # Exemplo:
       # EDERE - 001 LOG BOOK... -> codigo EDERE - 001
+      # DCA-DA-148 Certificacao... -> codigo DCA-DA-148
+      # DCARE 01 CONTROLE... -> codigo DCARE-01
       #
-      # O prefixo pode conter letras ou numeros.
-      if (
-        $wordBaseName -match
-        '^(?<Code>[A-Z0-9]+)\s*-\s*(?<Number>[A-Z0-9]+)(?:\s+[-\u2013\u2014]?\s*(?<Title>.+))?$'
-      ) {
+      # O prefixo pode conter letras, numeros e segmentos com hifen.
+      $wordHyphenPattern =
+      '^(?<Code>[A-Z0-9]+(?:-[A-Z0-9]+)*)\s*-\s*(?<Number>\d+[A-Z0-9]*)(?:(?:\s*[-_\u2013\u2014]\s*|\s+[-\u2013\u2014]?\s*)(?<Title>.+))?$'
+
+      $wordSpacePattern =
+      '^(?<Code>[A-Z0-9]+(?:-[A-Z0-9]+)*)\s+(?<Number>\d+)(?:(?:\s*[-_\u2013\u2014]\s*|\s+[-\u2013\u2014]?\s*)(?<Title>.+))?$'
+
+      $wordNameMatched =
+      $wordNameForParsing -match $wordHyphenPattern
+
+      if (-not $wordNameMatched) {
+        $wordNameMatched =
+        $wordNameForParsing -match $wordSpacePattern
+      }
+
+      if ($wordNameMatched) {
+
+        $parsedWordNumber =
+        $Matches["Number"].Trim()
 
         $parsedWordCode =
         (
           $Matches["Code"].Trim() +
           "-" +
-          $Matches["Number"].Trim()
+          $parsedWordNumber
         ).ToUpperInvariant()
 
         $parsedWordTitle =
@@ -1389,6 +1443,9 @@ function Invoke-DcaMain {
         ) {
           $documentTitle =
           $parsedWordTitle
+        }
+        elseif ($documentTitle.Trim() -ieq $parsedWordNumber) {
+          $documentTitle = ""
         }
 
         Invoke-DcaDetail {
@@ -1410,11 +1467,13 @@ function Invoke-DcaMain {
         }
       }
       else {
-        throw (
-          "Nao foi possivel separar o codigo e a descricao do " +
-          "documento Word de XXDA/XXRE: '$wordBaseName'. " +
+        Write-Warn (
+          "Documento Word de XXDA/XXRE ignorado: nao foi possivel " +
+          "identificar um codigo no nome '$wordBaseName'. " +
           "Formato esperado: PREFIXO - NUMERO DESCRICAO."
         )
+
+        continue
       }
     }
 
@@ -1699,6 +1758,22 @@ function Invoke-DcaMain {
         $clientRevision =
         Read-Host (
           "Digite a revisao inicial para o novo Item " +
+          "'$itemCodeFromFile' ou Enter para ignorar"
+        )
+      }
+      elseif (
+        $documentType -eq "DatasetOnly" -and
+        ([string]$selectedPdf.TypeDisplayName).Trim() -like "XXRE Dimensional*"
+      ) {
+
+        Write-Warn (
+          "A revisao do documento XXRE Dimensional nao foi encontrada " +
+          "no nome do arquivo."
+        )
+
+        $clientRevision =
+        Read-Host (
+          "Digite a revisao existente no Teamcenter para " +
           "'$itemCodeFromFile' ou Enter para ignorar"
         )
       }
@@ -2352,7 +2427,10 @@ function Invoke-DcaMain {
     Find-DcaTeamcenterItemRevision `
       -ItemCode $teamcenterItemCode `
       -ExpectedRevision $expectedTeamcenterRevision `
-      -ExpectedRevisionType $expectedRevisionType
+      -ExpectedRevisionType $expectedRevisionType `
+      -SearchRevisionHistory:(
+      ([string]$document.DisplayType).Trim() -like "XXRE Dimensional*"
+    )
 
     Write-Info (
       "Resultado da consulta: " +
@@ -2976,8 +3054,10 @@ function Invoke-DcaMain {
 
       # O Importar GD recebe uma copia local independente do cache
       # do Vault. O arquivo e validado antes da chamada ao importador.
-      $isWordDocument = $document.DocumentType -in @("XXDA", "XXRE")
-
+      $isWordDocument =
+      ($document.DocumentType -in @("XXDA","XXRE")) -or
+      ($document.DocumentType -eq "IT" -and
+        [System.IO.Path]::GetExtension([string]$document.SelectedPdf.File.Name) -iin @(".doc",".docx"))
       $temporaryPdfOutputs =
       if ($OriginalTifOnly) {
         @(

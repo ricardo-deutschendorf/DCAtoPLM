@@ -651,6 +651,92 @@ function Select-DcaTeamcenterRevisionCandidate {
   }
 }
 
+# Retorna uma revisao historica do Item quando o identificador do PDM
+# nao corresponde a revisao mais recente retornada por getItemRevisionfromItem.
+function Get-DcaTeamcenterItemRevisionById {
+  param(
+    [Parameter(Mandatory)]
+    [ValidateNotNull()]
+    $Item,
+
+    [Parameter(Mandatory)]
+    [ValidateNotNullOrEmpty()]
+    [string]$RevisionId,
+
+    [AllowEmptyString()]
+    [string]$ExpectedRevisionType = ""
+  )
+
+  $Item = Get-DcaTeamcenterBaseObject $Item
+  Update-DcaTeamcenterObjectProperties `
+    -ModelObject $Item `
+    -PropertyNames @("revision_list")
+
+  $getPropertyMethod = Get-DcaTeamcenterObjectMethod `
+    -Object $Item `
+    -Name "GetProperty" `
+    -ParameterCount 1
+
+  if ($null -eq $getPropertyMethod) {
+    $getPropertyMethod = Get-DcaTeamcenterObjectMethod `
+      -Object $Item `
+      -Name "getPropertyObject" `
+      -ParameterCount 1
+  }
+
+  if ($null -eq $getPropertyMethod) {
+    throw "O Item nao disponibiliza GetProperty para ler revision_list."
+  }
+
+  $revisionListProperty = $getPropertyMethod.Invoke(
+    $Item,
+    @([string]"revision_list")
+  )
+  if ($null -eq $revisionListProperty) {
+    throw "A propriedade revision_list nao foi retornada para o Item."
+  }
+
+  $propertyType = $revisionListProperty.GetType()
+  $modelObjectsProperty = $propertyType.GetProperty("ModelObjectArrayValue")
+  $modelObjectsField = $propertyType.GetField("ModelObjectArrayValue")
+
+  if ($null -ne $modelObjectsProperty) {
+    $revisions = @($modelObjectsProperty.GetValue($revisionListProperty, $null))
+  }
+  elseif ($null -ne $modelObjectsField) {
+    $revisions = @($modelObjectsField.GetValue($revisionListProperty))
+  }
+  else {
+    throw "A propriedade revision_list nao contem ModelObjectArrayValue."
+  }
+
+  foreach ($revision in $revisions) {
+    $revision = Get-DcaTeamcenterBaseObject $revision
+    if ($null -eq $revision) { continue }
+
+    Update-DcaTeamcenterObjectProperties `
+      -ModelObject $revision `
+      -PropertyNames @("item_revision_id", "object_name")
+
+    $candidateId = (
+      [string](Get-TeamcenterModelPropertyText `
+          -ModelObject $revision `
+          -PropertyName "item_revision_id")
+    ).Trim()
+
+    if (
+      $candidateId -ieq $RevisionId.Trim() -and
+      (Test-DcaTeamcenterRevisionType `
+        -Revision $revision `
+        -ExpectedType $ExpectedRevisionType)
+    ) {
+      return $revision
+    }
+  }
+
+  return $null
+}
+
 # Localiza o Item e valida se a revisao corresponde ao documento.
 function Find-DcaTeamcenterItemRevision {
   param(
@@ -663,7 +749,9 @@ function Find-DcaTeamcenterItemRevision {
     [string]$ExpectedRevision,
 
     [AllowEmptyString()]
-    [string]$ExpectedRevisionType = ""
+    [string]$ExpectedRevisionType = "",
+
+    [switch]$SearchRevisionHistory
   )
 
   if ($null -eq $script:TeamcenterFunctions) {
@@ -886,6 +974,107 @@ function Find-DcaTeamcenterItemRevision {
       -Item $item `
       -Revision $revision `
       -ErrorMessage "A revisao foi encontrada, mas nao foi possivel ler item_revision_id."
+  }
+
+  if ($foundRevision -ine $expectedClean -and $SearchRevisionHistory) {
+    Write-Info (
+      "A revisao '$expectedClean' difere da mais recente '$foundRevision'; " +
+      "procurando a revisao do PDM no historico do Item."
+    )
+
+    try {
+      $historyItems = [System.Collections.Generic.List[object]]::new()
+      if ($null -ne $item) {
+        $historyItems.Add((Get-DcaTeamcenterBaseObject $item))
+      }
+
+      if ($null -eq $item) {
+        $getItemMethod = Get-TeamcenterMethod `
+          -MethodName "getItem" `
+          -ParameterCount 2
+
+        $clientPropertyName = if ($script:TeamcenterEnvironment -eq "Processo") {
+          "DCA_TC_PROCESS_PROCESS_CLIENT_VALUE"
+        }
+        else {
+          "DCA_TC_TEST_PROCESS_CLIENT_VALUE"
+        }
+
+        $historyCompanies = @(
+          ([string][System.Environment]::GetEnvironmentVariable($clientPropertyName)).Trim()
+          ([string]$env:DCA_TC_DATASET_COMPANY).Trim()
+          ""
+        ) | Select-Object -Unique
+
+        foreach ($company in $historyCompanies) {
+          try {
+            $historyItem = Get-DcaTeamcenterBaseObject (
+              $getItemMethod.Invoke(
+                $null,
+                @([string]$itemCodeClean, [string]$company)
+              )
+            )
+            if ($null -ne $historyItem) {
+              $historyItems.Add($historyItem)
+            }
+          }
+          catch {
+            Invoke-DcaDetail {
+              $rootError = Get-DcaTeamcenterRootException $_.Exception
+              Write-Warn "getItem falhou ao localizar o historico de '$itemCodeClean': $($rootError.Message)"
+            }
+          }
+        }
+      }
+
+      foreach ($candidate in @(Find-DcaTeamcenterItemBySavedQuery -ItemCode $itemCodeClean)) {
+        if ($null -eq $candidate.Item) { continue }
+        $historyItems.Add((Get-DcaTeamcenterBaseObject $candidate.Item))
+      }
+
+      $historyLookupErrors = [System.Collections.Generic.List[string]]::new()
+      foreach ($historyItem in $historyItems) {
+        try {
+          $matchingRevision = Get-DcaTeamcenterItemRevisionById `
+            -Item $historyItem `
+            -RevisionId $expectedClean `
+            -ExpectedRevisionType $ExpectedRevisionType
+        }
+        catch {
+          $rootError = Get-DcaTeamcenterRootException $_.Exception
+          $historyLookupErrors.Add([string]$rootError.Message)
+          continue
+        }
+
+        if ($null -ne $matchingRevision) {
+          $item = $historyItem
+          $revision = $matchingRevision
+          $foundRevision = $expectedClean
+          Write-Success (
+            "Revisao do PDM localizada no historico: " +
+            "$itemCodeClean/$expectedClean"
+          )
+          break
+        }
+      }
+
+      if ($foundRevision -ine $expectedClean -and $historyLookupErrors.Count -gt 0) {
+        throw "Falha ao consultar o historico das revisoes: $($historyLookupErrors -join ' | ')"
+      }
+    }
+    catch {
+      $rootError = Get-DcaTeamcenterRootException $_.Exception
+      return New-DcaTeamcenterRevisionResult `
+        -Status "Erro" `
+        -ItemExists $true `
+        -RevisionExists $false `
+        -ItemCode $itemCodeClean `
+        -ExpectedRevision $expectedClean `
+        -FoundRevision $foundRevision `
+        -Item $item `
+        -Revision $revision `
+        -ErrorMessage "Nao foi possivel localizar a revisao '$expectedClean' no historico do Item: $($rootError.Message)"
+    }
   }
 
   if ($foundRevision -ine $expectedClean) {

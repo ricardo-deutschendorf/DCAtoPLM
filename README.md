@@ -75,6 +75,10 @@ As categorias são definidas pelo caminho completo do arquivo dentro do vault.
 Tipos e propriedades são configurados por variáveis de ambiente para os ambientes
 `Teste` e `Processo`.
 
+Em `FP - XXRE Dimensional`, a revisão também é lida do nome do arquivo entre
+colchetes no final; a revisão do cartão PDM é ignorada. Se não houver uma
+revisão válida no nome, o script solicitará a revisão do Item existente.
+
 ---
 
 ## Estrutura do projeto
@@ -110,6 +114,7 @@ DCAtoPLM/
 | `start_details_DCAtoPLM.bat` | Inicializador com `-Details` |
 | `start_export_excel_DCAtoPLM.bat` | Pesquisa todos os resultados e exporta os campos PDM para Excel |
 | `start_original_tif_DCAtoPLM.bat` | Importa somente `.TIF` de Desenhos Originais como Dataset type `TIF` |
+| `start_xxre_dimensional_DCAtoPLM.bat` | Pesquisa os códigos informados somente em `FP - XXRE Dimensional` |
 | `start_recoverdata.bat` | Pesquisa itens e atualiza aprovador/data nos desenhos originais ELEB e HAMILTON |
 | `example.env` | Modelo de configuração |
 
@@ -681,9 +686,17 @@ Esses documentos usam os tipos de Item e revisão específicos configurados em
 `DCA_TC_TEST_XXDA_*`, `DCA_TC_TEST_XXRE_*`,
 `DCA_TC_PROCESS_XXDA_*` e `DCA_TC_PROCESS_XXRE_*`.
 
+Nos nomes de XXDA/XXRE, o prefixo e o número do código podem ser separados por
+hífen ou espaço, e a descrição pode começar após hífen ou sublinhado. Por
+exemplo, `DCARE 01 CONTROLE` e `ELEBRE-005-PLANILHA` são normalizados,
+respectivamente, para os códigos `DCARE-01` e `ELEBRE-005`.
+
 A revisão é obtida do cartão PDM ou solicitada ao usuário. Revisões válidas
 devem ter até 32 caracteres e conter apenas letras, números, ponto, sublinhado
 ou hífen.
+
+No ambiente Teamcenter de Processo, revisões numéricas de XXDA e XXRE com até
+três dígitos são completadas à esquerda com zeros (`5` → `005`, `12` → `012`).
 
 O Dataset usa a configuração correspondente ao formato:
 

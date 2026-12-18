@@ -66,13 +66,6 @@ function New-DcaTeamcenterItem {
   $teamcenterRevisionId = $typeConfiguration.TeamcenterRevisionId
   $revisionExtraProperties = $typeConfiguration.RevisionProperties
 
-  # No Processo, XXDA/XXRE exigem item_revision_id no padrao NNN (ex.: REV-001 -> 001).
-  if ($DocumentType -in @("XXDA", "XXRE") -and
-    $script:TeamcenterEnvironment -eq "Processo" -and
-    $teamcenterRevisionId -match '(?i)^REV-?(\d{1,3})$') {
-    $teamcenterRevisionId = ([int]$Matches[1]).ToString("000")
-  }
-
   if ([string]::IsNullOrWhiteSpace($teamcenterRevisionId)) { throw "Revision ID ficou vazio para '$DocumentType'." }
 
   # --- 3. Localizar CreateObjects e os tipos de entrada ---

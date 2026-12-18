@@ -114,6 +114,30 @@ function Update-DcaMatchRevisionFromCard {
   # Revisao do nome do arquivo, preservada para registrar a origem.
   $fileRevision = ([string]$Match.ClientRevision).Trim().ToUpperInvariant()
   $revisionSource = "nome do arquivo"
+  $isXxreDimensionalDataset = (
+    $Match.DocumentType -eq "DatasetOnly" -and
+    ([string]$Match.TypeDisplayName).Trim() -like "XXRE Dimensional*"
+  )
+
+  if ($isXxreDimensionalDataset) {
+    $Match.ClientRevision = $fileRevision
+    Set-DcaMatchSource $Match "FileRevision" $fileRevision
+    Set-DcaMatchSource $Match "RevisionSource" $revisionSource
+
+    Invoke-DcaDetail {
+      if ([string]::IsNullOrWhiteSpace($fileRevision)) {
+        Write-Warn (
+          "Nenhuma revisao valida foi encontrada no nome de " +
+          "'$($Match.File.Name)'; o valor do cartao sera ignorado."
+        )
+      }
+      else {
+        Write-Host "  Revisao XXRE Dimensional extraida do nome: [$fileRevision]" -ForegroundColor Green
+      }
+    }
+
+    return
+  }
 
   $variableNames = @(Get-DcaCardRevisionVariableNames -DocumentType ([string]$Match.DocumentType))
 
